@@ -161,6 +161,12 @@ src/main/java/com/fpt/autodata/
 |---|---|---|
 | *(chưa có scripts)* | — | Dùng `auth.get-sm-token-api` để login |
 
+### `impl/service/ll/` — LL (Kênh truyền)
+
+| Class | API type | Mô tả |
+|---|---|---|
+| `LlApiProbeGenerator` | `ll.api-probe` | Tự login LL (TGT → `/ll/account/signincas` → cookie) rồi GET/POST 1 path `/ll/...`, trả status + body. Công cụ dò API — chưa có payload tạo YCHD LL (xem `memory/api-contracts.md` §LL). UI: trang `/ll`. |
+
 ### `impl/service/ivoice/` — Đấu số thoại
 
 | Class | API type | Mô tả |

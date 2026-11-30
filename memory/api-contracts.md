@@ -757,3 +757,58 @@ Request-header SPA cho init-data: `Authorization: Bearer <JWT iss="fti-sm-servic
 - provider: 1=FPT, 2=Viettel, 3=Mobifone. requestType:1="Tạo mới". discountType:2 default. provinceId:8=HCM.
 - Helper POST `sd/api/registrations/calculate-package-services` tính intoMoney/totalMoney (gọi mỗi khi đổi gói/SL/tháng).
 - ⇒ Wire generator `sm.oncall-insert` + submitOncallcxButton: build body này. Một-click khả thi (đầu số manual + ext mặc định).
+
+## 🔍 DISCOVERY: LL "Kênh truyền" app (ftms-stag.fpt.net/ll) — BẮT ĐẦU 2026-11-30
+
+### Auth (xác nhận LIVE 2026-11-30, thitlh@fpt.com)
+- App ASP.NET MVC (Kendo UI), session cookie. Flow: `GET /ll` → 302 `/ll/account/login` → 302 `/id/login?service=<URL-ENCODED>/ll/account/signincas?state=...` → CAS ticket (TGT) → `GET signincas?state=&ticket=` → Set-Cookie.
+- 🐞 Đã fix `GetLlSessionApiGenerator`: `service=` trong Location **đã URL-encode** → regex raw không match → trước đây encode 2 lần → CAS không cấp ticket ("Không lấy được CAS ticket cho LL"). Giờ decode trước khi dùng.
+- Generator `ll.api-probe` tự chạy `auth.get-token-api` (cache TGT) nếu chưa có → session LL → gọi path. `GET /ll` → 200 "Dashboard | LL".
+
+### Route menu (từ Dashboard)
+`/ll/dashboard/index` · `/ll/servicerequest/list` ("Xử lý yêu cầu dịch vụ", 200) · `/ll/servicerequest/lookup` · `/ll/survey/list` · `/ll/deploy/list` · `/ll/serviceinformation/index` · `/ll/chargemanagement/list`.
+Các trang là HTML server-render; endpoint data (Kendo DataSource `read`) nằm trong inline JS phía sau 20k ký tự đầu — CHƯA trích.
+
+### CÒN THIẾU
+- Endpoint data/list của LL (đọc inline JS hoặc network tab).
+- Luồng tạo YCHD LL: đi qua bms-service registration như ivoice/SM? (serviceGroup "Kênh truyền" = ? chưa biết) hay form `/ll/...` riêng. Cần walk 1 lần tạo thật trên staging (cơ hội có dịch vụ Kênh truyền) để bắt POST.
+- **Catalog BMS nhóm Kênh truyền (LIVE 2026-11-30, `GET bms-service/api/master-data/service-types/groups`)**: serviceGroup **11000** "Kênh truyền", 24 serviceType (đều isActive=1): 11001 TSL-MPLS L3 · 11002 TSL-P2P · 11003 TSL-Carier Ethernet · 11004 TSL-MPLS · 11005 TSL-MPLS L2 · 11006 IPLC · 11007 IEPL · 11008 SDH · 11009 WDM · 11010 NIX Only · 11011 IP Transit · 11012 GIA NIX · 11013 GIA Only · 11014 Peering · 11015 3G · 11016 FTTH · 11017 Cloud connect · 11018 SDwan + FTTH · 11019 SD WAN_ILL · 11020 SDWAN40 · 11021 SDWAN70 · 11022 SDWAN120 · 11023 SDWAN200 · 11024 Internet Vệ Tinh – FPT Starlink. Đã dùng cho dropdown trang `/ll`.
+- **`GET bms-service/api/opportunities/{CH}` (LIVE 2026-11-30)**: `approval` có thể `null` (cơ hội mới) → sale nằm ở `saleName` (vd "thitlh") + `sale:{userName,fullName,email,phone,areaCode,divisionName,departmentName}`; `services[]:{id,serviceGroup,serviceGroupName,serviceType,serviceTypeName,registrationId,regCode,contractNo,...}`. Account không phải sale (chuyennt5) vẫn đọc được cơ hội của sale khác. `ivoice.lookup-opportunity` giờ trả thêm `saleEmail`, `saleFullName`, `services`.
+
+## 🔍 Yêu cầu khảo sát (BMS Work type 4) — reverse-engineer 2026-11-30 từ bundle bmsv2 (chunk work-status.enum / work-status-integrate.enum)
+- Work types: 1 Cần thực hiện · 2 Yêu cầu phê duyệt · 3 Yêu cầu hỗ trợ kỹ thuật · **4 Yêu cầu khảo sát** · 5 Yêu cầu Book Rack. Priority: 1 Cao · 2 Trung bình · 3 Thấp.
+- `GET bms-service/api/works/opportunity-service?oppId={CH}` (LIVE 200) → `data:{surveys:[{serviceTypeId, serviceGroupId, serviceId, serviceName, groupName, displayName:"Tổng đài - OnCallCX", servicePackId, idOfServiceTypeInPack, urlCreateWork, urlDetailWork, toolCode}], bookRacks:[]}`. CH00086717: 2 surveys toolCode "SM", urlCreateWork `https://ftms-stag.fpt.net/sm/v2/sd/surveys/create?workId=`. `serviceId` = `opportunities/{CH}.services[].id`.
+- Người thực hiện (type 4/5): `GET api/opportunities/{CH}/members` lọc `position` 1|2 (1 = AM). `GET api/works/members?oppId=` (dùng cho type khác) · `GET api/works/check-work?oppId=` → true.
+- **Tạo:** `POST bms-service/api/works` body `{name(≤200), opportunityId, type:4, serviceTypeId, serviceGroupId, serviceId, servicePackId?, idOfServiceTypeInPack?, deadline:"YYYY-MM-DDTHH:mm:ss", priority, executiveName, description(≤200), attachedFileIds:[]}` — tất cả required trừ pack/file. Response (theo code SPA) có `workId` + `redirectUrl` (form khảo sát của tool dịch vụ = bước 2 nhập thông tin riêng). ⚠️ CHƯA chạy POST thật lần nào — generator `opportunity.create-survey-work`.
+- LL: `/ll/survey/create` → 302 notfound; urlCreateWork của dịch vụ Kênh truyền CHƯA biết (cần 1 cơ hội có dịch vụ 11000).
+
+### LL — luật form "Thêm mới địa chỉ khảo sát" theo loại dịch vụ (đối chiếu form BMS thật 2026-11-30, CH00086745 / work 36516–36524)
+| Dạng | serviceTypeId | Băng thông | Loại khảo sát: Trong nước · Quốc tế · Trong DC |
+|---|---|---|---|
+| Thường | 11001–11009, 11011, 11015, 11024 | Băng thông | ONNET+OFF-FPT+OFF-ISP · OFF-FPT+OFF-ISP · ONNET+OFF-FPT |
+| NIX | 11010, 11014 | NIX | như Thường |
+| GIA | 11013 | GIA | như Thường |
+| GIA+NIX | 11012, 11019 | NIX + GIA | như Thường |
+| Chỉ OFFNET | 11016, 11018 | NIX + GIA (GIA không bắt buộc) | 2 OFFNET ở cả 3 tab |
+| Cloud connect | 11017 | Băng thông + khối CSP (isConnectHA, directionConnectionCSPCode, regionConnectionCSPCode, portConnection, connectionCSPTypeCode, note — đều optional, gửi ở header) | như Thường |
+| SD-WAN gói | 11020–11023 | khoá 40/70/120/200 | chỉ tab Trong nước, ONNET khoá |
+- Mọi loại: "Hình thức thuê đối tác" chỉ hiện khi Loại khảo sát là OFFNET (6101 qua FPT → hire 3504/3508/3509; 6102 ISP khác → 3501–3503/3505–3507). ONNET → hirePartnerCode null.
+- Port Interface chỉ ở tab Quốc tế + DC. 11024 Starlink KHÔNG có trong works/opportunity-service (BMS không yêu cầu khảo sát).
+
+### LL — duyệt phiếu khảo sát (thao tác UI, đã chạy thật 2026-11-30 trên HNDK002148-0001 / surveys/44147, tk chuyennt5)
+1. Thông tin dịch vụ khảo sát (bút chì): Port Interface (100M/1G/10G/40G/100G/400G) · Yêu cầu cáp (Cáp quang/Cáp đồng) · Chuẩn đấu nối (SC/PC, SC/APC, LC/PC, FC — mở sau Yêu cầu cáp) · Loại cáp (1/2/8/12/24 core — chỉ khi Cáp quang). PHẢI làm trước, nếu không "Giám sát khảo sát" báo lỗi.
+2. Giám sát khảo sát (3 tab, mỗi tab Lưu riêng):
+   - Thuê bao: Đơn vị = "Hạ tầng FTI" (3 option) → Lưu khảo sát thuê bao (tự ra kết quả Thành công).
+   - Access: Đơn vị = FTI → Phương án thi công (Ring*: Cacti/OPSview/Cacti-OPS/Other · Switch/OLT* · Port*: 100/1000/10000 · BẮT BUỘC ≥1 ảnh png/jpg) → Kết quả Access = Thành công → Lưu.
+   - Core: Đơn vị NOC (mặc định) → Phương án thi công (chỉ ảnh, BẮT BUỘC ≥1) → Kết quả Core = Thành công → Lưu.
+3. Kết quả khảo sát cuối cùng (bút chì): Tình trạng = Thành công · NV kỹ thuật FTI follow (mặc định user đang login) → Cập nhật ⇒ phiếu "Thành công".
+- Ảnh test: src/main/resources/file/dummy.png.
+- API (bắt request thật survey 44148, base /sm/v2/ll/api/v1): `GET surveys?searchText={mã ĐK}&pageNumber=1&pageSize=50` → items[{id, registrationCode}] · `GET surveys/{id}` → survey{subscriptionId/accessId/coreId (0 = chưa tạo), finalStatusCode}, registrationAddress{id, portInterfaceCode, deploymentAddressTypeCode} ·
+  `PUT surveys/{registrationAddress.id}/service-info` {portInterfaceCode:"1711", connectorStandardCode:"6101", cableRequestCode:"6001", cableTypeRefId:62[, cableTypeInternationalCode]} ·
+  `POST surveys/{id}/subscription` {subscriptionCode:"611", note:null, surveyRecommendedDate:null, surveyAppointmentDate:null, surveyFinalDate:"YYYY-MM-DDTHH:mm:ss", surveyDate:"YYYY-MM-DD"} ·
+  `POST surveys/construction-plan-images` multipart "File" → {fileId, fileName} ·
+  `POST surveys/{id}/access` {accessCode:"607", surveyRecommendedDate, surveyAppointmentDate, surveyFinalDate, reasonCode:null, statusCode:"204", reasonNotOkCode:null, note:null, constructionPlans:[{popPlus:null, ring:"Cacti", switchOlt:"1", portInfo:"1000", expectedCost:null, approveDate, images:[{fileId,fileName}]}]} ·
+  `POST surveys/{id}/core` {…cùng ngày/status như access, mPopSdhNode:null, interfaceCode:null, deliveryCustomerDate, returnDate, constructionPlans:[{images}]} ·
+  `PUT surveys/{id}/final-status` {finalStatusCode:"204", ftiTechFollow:"Chuyennt5"} — thiếu Access/Core → SURVEY_DETAIL_NOT_ASSIGNED (kể cả OFFNET); loại FTTH trả TOPOLOGY_REQUIRED → thêm `topology:"{\"fileId\":..,\"fileName\":..}"` (JSON-string, ảnh upload qua construction-plan-images).
+- Mã: survey-partner-types 611 Hạ tầng FTI · 607 FTI · 605 INF · 606 NOC · 602 TIN · 603 PNC; status 204 Thành công / 203 Chưa khảo sát.
+- Tool: generator `ll.approve-survey` + khối "Bước 3 — Duyệt phiếu khảo sát" trên /ll (tự điền mã sau bước 2).
