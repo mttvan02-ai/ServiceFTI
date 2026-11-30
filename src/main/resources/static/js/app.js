@@ -715,7 +715,11 @@
     // Cùng 1 card dùng chung infra (lookup cơ hội, SM token) nhưng lọc dropdown
     // dịch vụ theo trang, để trang SM (#sm-page-host) không lẫn dịch vụ ivoice.
     const pageKind = opts.pageKind || 'ivoice';
-    const SM_SERVICE_VALUES = ['oncallcx'];
+    const SM_SERVICE_VALUES = ['oncallcx', 'tongdai-oncall', 'cloudcx', 'oncx',
+      'll-11001', 'll-11002', 'll-11003', 'll-11004', 'll-11005', 'll-11006',
+      'll-11007', 'll-11008', 'll-11009', 'll-11010', 'll-11011', 'll-11012',
+      'll-11013', 'll-11014', 'll-11015', 'll-11016', 'll-11017', 'll-11018',
+      'll-11019', 'll-11020', 'll-11021', 'll-11022', 'll-11023', 'll-11024'];
     const field = (labelText, input, hint) => UI.h('label', { class: 'd-block' },
       UI.h('div', { class: 'field-label' },
         UI.h('span', { class: 'lbl' }, labelText),
@@ -763,6 +767,124 @@
         serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
         serviceType: '13007',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      // Tổng đài OnCall (13002) — cùng họ oncall với OnCallCX, tái dùng form +
+      // luồng OnCallCX; submit route sang sm.tongdai.insert-registration
+      // (serviceType=13002). Capture/validate live 2026-11-30.
+      { value: 'tongdai-oncall', label: 'Tổng đài OnCall (SM)', supported: true,
+        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
+        serviceType: '13002',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      // CloudCX (13001) & OnCX (13003) — cùng nhóm Tổng đài 13000, tách bộ 4 file
+      // generator riêng (sm.cloudcx.* / sm.oncx.*). Tái dùng form OnCallCX; submit
+      // route sang generator riêng theo serviceType. Test live 2026-11-30 trên CH00086752.
+      { value: 'cloudcx', label: 'CloudCX (SM)', supported: true,
+        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
+        serviceType: '13001',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'oncx', label: 'OnCX (SM)', supported: true,
+        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
+        serviceType: '13003',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      // ── Kênh truyền (SM, serviceGroup=11000) — 24 loại, ID + tên lấy live
+      // từ hệ thống thật 2026-11-30 (master-data/service-types/groups). Hiện ở
+      // dropdown tab SM để chọn; luồng tạo YCHD cho các loại này chưa wire nên
+      // supported:false (chọn xong báo 'chưa hỗ trợ').
+      { value: 'll-11001', label: 'Truyền số liệu - MPLS Layer 3', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11001',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11002', label: 'Truyền số liệu - P2P', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11002',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11003', label: 'Truyền số liệu - Carier Ethernet', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11003',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11004', label: 'Truyền số liệu - MPLS', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11004',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11005', label: 'Truyền số liệu - MPLS Layer 2', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11005',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11006', label: 'Truyen dan - IPLC', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11006',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11007', label: 'Truyen dan - IEPL', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11007',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11008', label: 'Truyen dan - SDH', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11008',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11009', label: 'Truyen dan - WDM', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11009',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11010', label: 'Internet - NIX Only', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11010',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11011', label: 'Internet - IP Transit', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11011',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11012', label: 'Internet - GIA NIX', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11012',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11013', label: 'Internet - GIA Only', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11013',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11014', label: 'Internet - Peering', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11014',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11015', label: 'Internet - 3G', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11015',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11016', label: 'Internet - FTTH', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11016',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11017', label: 'Cloud connect', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11017',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11018', label: 'SDwan + FTTH', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11018',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11019', label: 'SD WAN_ILL', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11019',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11020', label: 'SDWAN40', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11020',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11021', label: 'SDWAN70', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11021',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11022', label: 'SDWAN120', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11022',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11023', label: 'SDWAN200', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11023',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
+      { value: 'll-11024', label: 'Internet Vệ Tinh – FPT Starlink', supported: false,
+        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
+        serviceType: '11024',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
     ];
 
     const saleInput = UI.h('input', { class: 'app-input', type: 'text', value: 'thitlh', placeholder: 'vd: thitlh' });
@@ -787,6 +909,10 @@
 
     function currentSaleEmail() { return toLoginEmail(saleInput.value.trim()); }
     function currentServiceMeta() { return SERVICE_TYPES.find((t) => t.value === typeSelect.value); }
+    // Dịch vụ SM nhóm Tổng đài đã tách bộ 4 file generator riêng → prefix type().
+    // null = dùng bộ generic OnCallCX (sm.service-packs / sm.oncall-*).
+    const SM_DEDICATED_PREFIX = { 'tongdai-oncall': 'sm.tongdai-oncall', 'cloudcx': 'sm.cloudcx', 'oncx': 'sm.oncx' };
+    function smDedicatedPrefix() { return SM_DEDICATED_PREFIX[currentServiceMeta()?.value] || null; }
     // Thay cho cơ chế identity.onChange(fn) trước đây (khi còn 2 card
     // riêng, cần subscribe qua lại) — giờ mọi thứ cùng 1 scope nên gọi
     // thẳng các hàm phụ thuộc (renderDerivedSummary/loadWards/searchPhones/
@@ -2178,7 +2304,15 @@
           packOncallStatus.textContent = '⏳ Lấy SM token…';
           const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
           packOncallStatus.textContent = '⏳ Tải gói dịch vụ…';
-          const resp = await api.generate('sm.service-packs', { smToken, serviceType: 13007, serviceGroup: 13000 });
+          const meta = currentServiceMeta();
+          let resp;
+          const packPrefix = smDedicatedPrefix();
+          if (packPrefix) {
+            resp = await api.generate(packPrefix + '.service-packs', { smToken });
+          } else {
+            const svcType = parseInt(meta?.serviceType, 10) || 13007;
+            resp = await api.generate('sm.service-packs', { smToken, serviceType: svcType, serviceGroup: 13000 });
+          }
           oncallPacks = resp.result.data.packs || [];
           packOncallSelect.innerHTML = '';
           packOncallSelect.appendChild(UI.h('option', { value: '' }, '— chọn gói —'));
@@ -2197,7 +2331,7 @@
     const monthsOncallInput = UI.h('input', { class: 'app-input', type: 'number', value: '1' });
     const vatOncallInput    = UI.h('input', { class: 'app-input', type: 'number', value: '10' });
 
-    const emailCrmOncallInput  = UI.h('input', { class: 'app-input', type: 'email', placeholder: 'email user CRM/CX' });
+    const emailCrmOncallInput  = UI.h('input', { class: 'app-input', type: 'email', value: randEmail('oncall'), placeholder: 'email user CRM/CX' });
     const emailCrmOncallStatus = UI.h('span', { class: 'hint' }, '');
     const validateEmailOncallButton = UI.h('button', {
       type: 'button', class: 'btn-generate', style: btnSmStyle,
@@ -2209,7 +2343,8 @@
         validateEmailOncallButton.disabled = true;
         try {
           const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
-          const resp = await api.generate('sm.oncall-validate-email', { smToken, refCode, email });
+          const vGen = smDedicatedPrefix() ? smDedicatedPrefix() + '.validate-email' : 'sm.oncall-validate-email';
+          const resp = await api.generate(vGen, { smToken, refCode, email });
           const d = resp.result.data;
           emailCrmOncallStatus.textContent = d.isValid ? '✓ Email hợp lệ' : ('✗ ' + (d.message || 'không hợp lệ'));
         } catch (err) { emailCrmOncallStatus.textContent = '✗ ' + (err.message || err); }
@@ -2218,6 +2353,19 @@
     }, 'Validate email');
 
     const modemOncallInput = UI.h('input', { class: 'app-input', type: 'text', value: 'KH-stg', placeholder: 'thông tin modem kênh truyền tại site KHG' });
+
+    // Domain fields — form Tổng đài OnCall (13002) có thêm: Loại domain (FTI/KHG),
+    // Email server, Domain, CRM domain. Mặc định FTI domain (khỏi cần Certification).
+    const domainTypeOncallSelect = UI.h('select', { class: 'app-select' },
+      UI.h('option', { value: '' }, '— không set (mặc định, an toàn) —'),
+      UI.h('option', { value: 'FTI domain' }, 'FTI domain'),
+      UI.h('option', { value: 'KHG domain' }, 'KHG domain'));
+    // Auto-fill dữ liệu hợp lệ cho các field domain (user request 2026-11-30): sinh
+    // 1 domain ngẫu nhiên nhất quán rồi suy ra email server / CRM domain.
+    const randOncallDomain = `oncall${Math.floor(Math.random() * 90000) + 10000}.khg-stg.vn`;
+    const emailServerOncallInput = UI.h('input', { class: 'app-input', type: 'text', value: `mail.${randOncallDomain}`, placeholder: 'thông tin email server' });
+    const domainOncallInput      = UI.h('input', { class: 'app-input', type: 'text', value: randOncallDomain, placeholder: 'domain' });
+    const crmDomainOncallInput   = UI.h('input', { class: 'app-input', type: 'text', value: `crm.${randOncallDomain}`, placeholder: 'CRM domain' });
 
     let oncallPhones = [];
     let selectedOncallPhone = null; // { phoneNumber, ... }
@@ -2257,7 +2405,8 @@
         try {
           const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
           phoneOncallStatus.textContent = '⏳ Tải đầu số…';
-          const resp = await api.generate('sm.oncall-phone-by-contract', { smToken, contract });
+          const phGen = smDedicatedPrefix() ? smDedicatedPrefix() + '.phone-by-contract' : 'sm.oncall-phone-by-contract';
+          const resp = await api.generate(phGen, { smToken, contract });
           oncallPhones = resp.result.data.phones || [];
           selectedOncallPhone = null;
           renderOncallPhoneList();
@@ -2389,6 +2538,9 @@
         const registrationId = parseInt(registrationIdInput.value, 10);
         const taxId = taxIdInput.value.trim();
         let serviceId = parseInt(serviceIdOncallInput.value, 10);
+        const meta = currentServiceMeta();
+        const svcType = parseInt(meta?.serviceType, 10) || 13007;
+        const isOncallCx = meta?.value === 'oncallcx';
 
         if (!saleEmail || !opportunityId || !registrationId) {
           addLineOncallcx().textContent = '✗ Điền Tài khoản Sale + Mã cơ hội (đợi tra cứu tự động xong)';
@@ -2424,12 +2576,14 @@
         }
 
         const ivoiceContract = voiceContractOncallInput.value.trim();
-        if (!ivoiceContract) {
+        // Đầu số iVoice chỉ BẮT BUỘC với OnCallCX (13007). Tổng đài OnCall (13002)
+        // và các loại oncall khác: đính kèm đầu số là tuỳ chọn.
+        if (isOncallCx && !ivoiceContract) {
           addLineOncallcx().textContent = '✗ Chưa điền Số HĐ Voice — cần để tải đầu số';
           return;
         }
 
-        if (!selectedOncallPhone) {
+        if (isOncallCx && !selectedOncallPhone) {
           addLineOncallcx().textContent = '✗ Chưa chọn đầu số — bấm "Tải đầu số" rồi chọn 1 đầu số';
           return;
         }
@@ -2452,9 +2606,20 @@
           const packPrice = packOther.unitPrice || packOther.price || 0;
 
           const insertLine = addLineOncallcx();
-          insertLine.textContent = `⏳ Tạo YCHD OnCallCX cho ${opportunityId} (registrationId=${registrationId})…`;
-          const resp = await api.generate('sm.oncallcx.insert-registration', {
+          const svcLabel = (meta?.label || 'OnCallCX').replace(' (SM)', '');
+          insertLine.textContent = `⏳ Tạo YCHD ${svcLabel} cho ${opportunityId} (registrationId=${registrationId})…`;
+          // Mỗi dịch vụ 1 generator RIÊNG (dễ quản lý luồng). Fallback = generator
+          // tổng quát sm.tongdai.insert-registration cho dịch vụ Tổng đài chưa tách.
+          const SM_INSERT_GEN = {
+            'oncallcx': 'sm.oncallcx.insert-registration',
+            'tongdai-oncall': 'sm.tongdai-oncall.insert-registration',
+            'cloudcx': 'sm.cloudcx.insert-registration',
+            'oncx': 'sm.oncx.insert-registration',
+          };
+          const genType = SM_INSERT_GEN[meta.value] || 'sm.tongdai.insert-registration';
+          const resp = await api.generate(genType, {
             bmsToken, smToken,
+            serviceType: svcType,
             opportunityId, registrationId, taxId, serviceId,
             saleName: saleInput.value.trim(),
             packId, packName, packPrice,
@@ -2463,8 +2628,12 @@
             vat: parseInt(vatOncallInput.value, 10) || 10,
             emailCrmCx,
             modemInfo: modemOncallInput.value.trim() || 'KH-stg',
+            // Domain fields (domainType/emailServer/domain/crmDomain) TẠM KHÔNG gửi:
+            // server SM reject key suy luận → cả serviceInfor fail ("Tạo đơn đăng ký thất
+            // bại"). Giữ auto-fill để hiển thị; chỉ bật gửi lại khi có key chuẩn từ capture
+            // payload thật POST sd/api/registrations. (2026-11-30)
             ivoiceContract,
-            ivoicePhoneNumber: selectedOncallPhone.phoneNumber || '',
+            ivoicePhoneNumber: selectedOncallPhone?.phoneNumber || '',
             locationId: 8,
             billingName: billingOncallName.value.trim(),
             billingEmail: billingOncallEmail.value.trim() || saleEmail,
@@ -2480,12 +2649,13 @@
             effectiveDate: effectiveDateOncall.value.trim(),
           });
           const d = resp.result.data;
-          insertLine.textContent = `✓ YCHD OnCallCX tạo xong — đầu số ${d.ivoicePhoneNumber} · gói ${d.packName} · ${d.status}`;
+          const phoneNote = d.ivoicePhoneNumber ? `đầu số ${d.ivoicePhoneNumber} · ` : '';
+          insertLine.textContent = `✓ YCHD ${svcLabel} tạo xong — ${phoneNote}gói ${d.packName} · ${d.status}`;
           // Log SM endpoint used for debugging
           if (d.smEndpointUsed) {
             addLineOncallcx().textContent = `ℹ SM endpoint: ${d.smEndpointUsed} | smResult: ${String(d.smResult).substring(0, 120)}`;
           }
-          UI.toast('success', `Tạo YCHD OnCallCX ✓ — ${d.ivoicePhoneNumber}`);
+          UI.toast('success', `Tạo YCHD ${svcLabel} ✓`);
           if (autoApproveOncall.checked) {
             await runOncallcxAutoApprove(opportunityId);
           }
@@ -2544,6 +2714,13 @@
           emailCrmOncallInput,
           UI.h('div', { style: 'margin-top:6px;' }, validateEmailOncallButton)),
         UI.h('div', { style: 'margin-top:8px;' }, field('Thông tin modem (site KHG)', modemOncallInput))),
+      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Domain (Tổng đài OnCall) — hiển thị, CHƯA gửi lên SM (chờ xác nhận key)'),
+        UI.h('div', { class: 'field-grid-3' },
+          field('Loại domain', domainTypeOncallSelect, 'chưa gửi — cần capture key/value server'),
+          field('Thông tin email server', emailServerOncallInput),
+          field('Domain', domainOncallInput),
+          field('CRM domain', crmDomainOncallInput))),
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Đầu số đính kèm (theo HĐ Voice)'), phoneOncallStatus),
         voiceContractOncallInput,
@@ -2850,7 +3027,9 @@
         cskhDeploySlot.appendChild(sharedDeploySection);
         body.appendChild(formCskhBody);
         footer.appendChild(submitCskhButton);
-      } else if (meta.value === 'oncallcx') {
+      } else if (meta.value === 'oncallcx' || meta.value === 'tongdai-oncall'
+                 || meta.value === 'cloudcx' || meta.value === 'oncx') {
+        submitOncallcxButton.textContent = `Tạo YCHD ${meta.label.replace(' (SM)', '')}`;
         body.appendChild(formOncallcxBody);
         footer.appendChild(submitOncallcxButton);
       } else {
@@ -2883,7 +3062,7 @@
       class: 'gen-body',
       style: 'border-bottom: 1px solid var(--ink-700); padding-bottom: 14px; margin-bottom: 0;',
     },
-      field('Loại dịch vụ (Đầu số thoại)', typeSelect),
+      field(pageKind === 'sm' ? 'Loại dịch vụ (SM)' : 'Loại dịch vụ (Đầu số thoại)', typeSelect),
       derivedSummary);
 
     return UI.h('article', { class: 'gen-card' },
