@@ -932,7 +932,12 @@
     // 'change') rather than every keystroke. See
     // LookupOpportunityForIvoiceGenerator.java for the 2-call chain this
     // wraps.
-    opportunityCodeInput.addEventListener('change', async () => {
+    // Tra cứu cơ hội → tự điền RegistrationId/RefCode/MST/KH theo ĐÚNG dịch vụ
+    // đang chọn. Tách thành hàm riêng để chạy lại được cả khi đổi Mã cơ hội LẪN
+    // khi đổi dropdown dịch vụ (cơ hội nhiều dịch vụ: mỗi dịch vụ 1 registration
+    // khác nhau → đổi dịch vụ phải lookup lại, nếu không sẽ giữ reg của dịch vụ cũ
+    // và tạo YCHD nhầm chỗ).
+    async function runOpportunityLookup() {
       const saleEmail = currentSaleEmail();
       const opportunityCode = opportunityCodeInput.value.trim();
       if (!opportunityCode) return;
@@ -945,7 +950,13 @@
       oppLookupStatus.textContent = `⏳ Đang tra cứu ${opportunityCode}…`;
       const doLookup = async (forceRefresh = false) => {
         const { token } = await getCachedOrFreshToken(saleEmail, { forceRefresh });
-        return api.generate('ivoice.lookup-opportunity', { bearerToken: token, opportunityCode });
+        // Truyền serviceType của dịch vụ ĐANG chọn để lookup lấy đúng registration
+        // trên cơ hội NHIỀU dịch vụ (vd CH có cả 13002 + 13007). Thiếu param này,
+        // generator mặc định lọc serviceType=1 → fallback lấy reg đầu tiên → YCHD
+        // tạo nhầm sang dịch vụ khác. Không khớp vẫn fallback như cũ.
+        const svcType = currentServiceMeta()?.serviceType;
+        return api.generate('ivoice.lookup-opportunity',
+          { bearerToken: token, opportunityCode, ...(svcType ? { serviceType: svcType } : {}) });
       };
       try {
         let resp;
@@ -965,24 +976,28 @@
         registrationIdInput.value = d.registrationId;
         refCodeInput.value = d.refCode;
         taxIdInput.value = d.taxId;
-        oppLookupStatus.textContent = `✓ RefCode=${d.refCode}, KH=${d.customerId}, Mã số thuế=${d.taxId}`;
+        const svcLabel = (currentServiceMeta()?.label || '').replace(' (SM)', '');
+        oppLookupStatus.textContent = `✓ ${svcLabel ? svcLabel + ' · ' : ''}RefCode=${d.refCode}, KH=${d.customerId}, Mã số thuế=${d.taxId}`;
         onIdentityChange();
-        // Auto-fetch serviceId cho 1800 + 1900 + CSKH (không chặn flow nếu lỗi)
+        // Auto-fetch serviceId cho 1800 + 1900 + CSKH + họ OnCallCX (không chặn flow nếu lỗi)
         const svcVal = currentServiceMeta()?.value;
         if ((svcVal === '1800' || svcVal === '1900') && d.registrationId) {
           fetchServiceId1800(saleEmail, d.registrationId).catch(() => {});
         } else if (svcVal === 'cskh' && d.registrationId) {
           fetchServiceIdCskh(saleEmail, d.registrationId).catch(() => {});
-        } else if (svcVal === 'oncallcx') {
+        } else if (svcVal === 'oncallcx' || svcVal === 'tongdai-oncall'
+                   || svcVal === 'cloudcx' || svcVal === 'oncx') {
           prepareOncallcxOnLookup(saleEmail, d).catch(() => {});
         }
       } catch (err) {
         oppLookupStatus.textContent = '✗ Tra cứu lỗi: ' + (err.message || err);
         oppLookupStatus.classList.add('is-error');
       }
-    });
+    }
+    opportunityCodeInput.addEventListener('change', runOpportunityLookup);
     saleInput.addEventListener('change', onIdentityChange);
-    typeSelect.addEventListener('change', onIdentityChange);
+    // Đổi dịch vụ → render lại form VÀ lookup lại registration đúng dịch vụ mới.
+    typeSelect.addEventListener('change', () => { onIdentityChange(); runOpportunityLookup(); });
 
     const derivedSummary = UI.h('div', { class: 'hint', style: 'margin-top: 6px;' }, '');
     const genClassEl = UI.h('span', { class: 'gen-class' }, '');
