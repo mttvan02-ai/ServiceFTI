@@ -2372,8 +2372,7 @@
     // Domain fields — form Tổng đài OnCall (13002) có thêm: Loại domain (FTI/KHG),
     // Email server, Domain, CRM domain. Mặc định FTI domain (khỏi cần Certification).
     const domainTypeOncallSelect = UI.h('select', { class: 'app-select' },
-      UI.h('option', { value: '' }, '— không set (mặc định, an toàn) —'),
-      UI.h('option', { value: 'FTI domain' }, 'FTI domain'),
+      UI.h('option', { value: 'FTI domain', selected: true }, 'FTI domain'),
       UI.h('option', { value: 'KHG domain' }, 'KHG domain'));
     // Auto-fill dữ liệu hợp lệ cho các field domain (user request 2026-11-30): sinh
     // 1 domain ngẫu nhiên nhất quán rồi suy ra email server / CRM domain.
@@ -2643,10 +2642,10 @@
             vat: parseInt(vatOncallInput.value, 10) || 10,
             emailCrmCx,
             modemInfo: modemOncallInput.value.trim() || 'KH-stg',
-            // Domain fields (domainType/emailServer/domain/crmDomain) TẠM KHÔNG gửi:
-            // server SM reject key suy luận → cả serviceInfor fail ("Tạo đơn đăng ký thất
-            // bại"). Giữ auto-fill để hiển thị; chỉ bật gửi lại khi có key chuẩn từ capture
-            // payload thật POST sd/api/registrations. (2026-11-30)
+            emailServer: emailServerOncallInput.value.trim(),
+            domain: domainOncallInput.value.trim(),
+            crmDomain: crmDomainOncallInput.value.trim(),
+            domainType: domainTypeOncallSelect.value || 'FTI domain',
             ivoiceContract,
             ivoicePhoneNumber: selectedOncallPhone?.phoneNumber || '',
             locationId: 8,
@@ -2730,9 +2729,9 @@
           UI.h('div', { style: 'margin-top:6px;' }, validateEmailOncallButton)),
         UI.h('div', { style: 'margin-top:8px;' }, field('Thông tin modem (site KHG)', modemOncallInput))),
       UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Domain (Tổng đài OnCall) — hiển thị, CHƯA gửi lên SM (chờ xác nhận key)'),
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Domain (OnCallCX)'),
         UI.h('div', { class: 'field-grid-3' },
-          field('Loại domain', domainTypeOncallSelect, 'chưa gửi — cần capture key/value server'),
+          field('Loại domain', domainTypeOncallSelect),
           field('Thông tin email server', emailServerOncallInput),
           field('Domain', domainOncallInput),
           field('CRM domain', crmDomainOncallInput))),

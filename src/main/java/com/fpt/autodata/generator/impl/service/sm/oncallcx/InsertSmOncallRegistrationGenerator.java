@@ -99,6 +99,14 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
                 ParamSpec.text("emailCrmCx").label("Email user CRM/CX").required()
                         .hint("đã validate qua sm.oncall-validate-email"),
                 ParamSpec.text("modemInfo").label("Thông tin modem (site KHG)").defaultValue("KH-stg"),
+                ParamSpec.text("emailServer").label("Thông tin email server").defaultValue("")
+                        .hint("vd mail.oncall59800.khg-stg.vn — auto-fill từ UI"),
+                ParamSpec.text("domain").label("Domain").defaultValue("")
+                        .hint("vd oncall59800.khg-stg.vn"),
+                ParamSpec.text("crmDomain").label("CRM domain").defaultValue("")
+                        .hint("vd crm.oncall59800.khg-stg.vn"),
+                ParamSpec.text("domainType").label("Loại domain").defaultValue("FTI domain")
+                        .hint("FTI domain hoặc KHG domain"),
                 ParamSpec.text("ivoiceContract").label("Số HĐ Voice đính kèm").required()
                         .hint("vd SGV018050 — HĐ iVoice còn đầu số của KH"),
                 ParamSpec.text("ivoicePhoneNumber").label("Đầu số iVoice đính kèm").required()
@@ -150,6 +158,10 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
 
         String emailCrmCx       = Params.requireString(p, "emailCrmCx");
         String modemInfo        = Params.optString(p, "modemInfo", "KH-stg");
+        String emailServer      = Params.optString(p, "emailServer", "");
+        String domain           = Params.optString(p, "domain", "");
+        String crmDomain        = Params.optString(p, "crmDomain", "");
+        String domainType       = Params.optString(p, "domainType", "FTI domain");
         String ivoiceContract   = Params.requireString(p, "ivoiceContract");
         String ivoicePhoneNumber = Params.requireString(p, "ivoicePhoneNumber");
 
@@ -205,7 +217,9 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
         smRegistration.put("createUser", saleUsername);
         smRegistration.put("requestType", 1);
 
-        // serviceInfor: thông số kỹ thuật OnCallCX (email CRM, modem, v.v.)
+        // serviceInfor: thông số kỹ thuật OnCallCX
+        // domainType: "FTI domain"→1, "KHG domain"→2 (giá trị integer theo BMS form)
+        int domainTypeInt = domainType.contains("KHG") ? 2 : 1;
         ObjectNode dataValue = MAPPER.createObjectNode();
         dataValue.put("configDate", "");
         dataValue.put("userName", emailCrmCx);
@@ -215,6 +229,10 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
         dataValue.put("voiceMailStogeTime", "45");
         dataValue.put("channelModem", modemInfo);
         dataValue.put("initType", "1");
+        dataValue.put("emailServer", emailServer);
+        dataValue.put("domain", domain);
+        dataValue.put("crmDomain", crmDomain);
+        dataValue.put("domainType", domainTypeInt);
         ObjectNode serviceInfor = MAPPER.createObjectNode();
         serviceInfor.put("id", 0);
         serviceInfor.set("dataValue", dataValue);
