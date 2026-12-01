@@ -2837,9 +2837,20 @@
           const dataValue = {};
           Object.keys(sdDataInputs).forEach((k) => { dataValue[k] = sdDataInputs[k].value; });
 
+          const SD_INSERT_GEN = {
+            'sm-azure':        'sm.azure.insert-registration',
+            'sm-office365':    'sm.office365.insert-registration',
+            'sm-window365':    'sm.windows365.insert-registration',
+            'sm-xinhxinh':     'sm.xinhxinh.insert-registration',
+            'sm-sdwan':        'sm.sdwan.insert-registration',
+            'sm-autocall':     'sm.autocall.insert-registration',
+            'sm-higiocloud':   'sm.higio.insert-registration',
+            'sm-hosting-email':'sm.hosting.insert-registration',
+          };
+          const sdGenType = SD_INSERT_GEN[meta.value] || 'sm.sd.insert-registration';
           const il = addLineSd();
           il.textContent = `⏳ Tạo YCTHD ${meta.label} cho ${opportunityId} (reg=${registrationId})…`;
-          const resp = await api.generate('sm.sd.insert-registration', {
+          const resp = await api.generate(sdGenType, {
             bmsToken, smToken,
             opportunityId, registrationId,
             taxId: taxId || '',
