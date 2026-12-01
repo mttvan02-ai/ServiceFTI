@@ -61,10 +61,11 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
                 ParamSpec.number("vat").label("VAT (%)").defaultValue(10),
                 ParamSpec.number("isAddOn").label("Gói add-on? (0/1)").defaultValue(0),
                 ParamSpec.number("licenseSize").label("License size").defaultValue(1),
-                ParamSpec.text("database").label("Database").defaultValue(""),
-                ParamSpec.text("serverType").label("Server type").defaultValue(""),
-                ParamSpec.text("domain").label("Domain").defaultValue("qc-stag"),
-                ParamSpec.text("programLanguage").label("Program language").defaultValue(""),
+                ParamSpec.text("dataBaseName").label("Cơ sở dữ liệu").defaultValue(""),
+                ParamSpec.text("serverType").label("Loại server (code)").defaultValue("2")
+                        .hint("1=Windows Server, 2=Linux Server"),
+                ParamSpec.text("domain").label("Tên miền").defaultValue("qc-stag"),
+                ParamSpec.text("programLanguage").label("Ngôn ngữ lập trình").defaultValue(""),
                 ParamSpec.number("locationId").label("Tỉnh/Thành (locationId)").defaultValue(8),
                 ParamSpec.text("billingName").label("Tên liên hệ thanh toán").defaultValue("qc"),
                 ParamSpec.text("billingEmail").label("Email thanh toán").required().placeholder("vanmtt3@fpt.com"),
@@ -77,7 +78,9 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
                 ParamSpec.number("monthlyFeeContract").label("Cước tháng (VNĐ)").defaultValue(0),
                 ParamSpec.number("dateContractMonth").label("Số tháng sử dụng HĐ").defaultValue(1),
                 ParamSpec.number("limitCreditDay").label("Hạn mức công nợ (ngày)").defaultValue(30),
-                ParamSpec.text("effectiveDate").label("Ngày hiệu lực HĐ (yyyy-MM-dd)").defaultValue(LocalDate.now().minusDays(1).toString())
+                ParamSpec.text("effectiveDate").label("Ngày hiệu lực HĐ (yyyy-MM-dd)").defaultValue(LocalDate.now().minusDays(1).toString()),
+                ParamSpec.text("productServicesJson").label("Sản phẩm dịch vụ (JSON)").defaultValue("")
+                        .hint("Array từ sm.sd.get-services, để trống nếu không có add-on")
         );
     }
 
@@ -97,13 +100,14 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName    = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice   = Params.optInt(p, "packPrice", 0);
         int    qty         = (int) Params.optInt(p, "qty", 1);
         int    months      = (int) Params.optInt(p, "months", 1);
         int    vat         = (int) Params.optInt(p, "vat", 10);
         int    isAddOn     = (int) Params.optInt(p, "isAddOn", 0);
         int    licenseSize = (int) Params.optInt(p, "licenseSize", 1);
-        String database        = Params.optString(p, "database", "");
+        String database        = Params.optString(p, "dataBaseName", "");
         String serverType      = Params.optString(p, "serverType", "");
         String domain          = Params.optString(p, "domain", "qc-stag");
         String programLanguage = Params.optString(p, "programLanguage", "");
@@ -119,7 +123,8 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
         long   monthlyFee        = Params.optInt(p, "monthlyFeeContract", 0);
         int    dateContractMonth = (int) Params.optInt(p, "dateContractMonth", 1);
         int    limitCreditDay    = (int) Params.optInt(p, "limitCreditDay", 30);
-        String effectiveDate     = Params.optString(p, "effectiveDate", LocalDate.now().minusDays(1).toString());
+        String effectiveDate        = Params.optString(p, "effectiveDate", LocalDate.now().minusDays(1).toString());
+        String productServicesJson  = Params.optString(p, "productServicesJson", "");
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -138,7 +143,7 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
         smReg.put("isTrialContract", 0); smReg.put("createUser", saleUsername); smReg.put("requestType", 1);
 
         ObjectNode dataValue = MAPPER.createObjectNode();
-        dataValue.put("database", database);
+        dataValue.put("dataBaseName", database);
         dataValue.put("serverType", serverType);
         dataValue.put("domain", domain);
         dataValue.put("programLanguage", programLanguage);
@@ -148,7 +153,7 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
         ObjectNode dd = MAPPER.createObjectNode();
         dd.put("id", 0); dd.put("type", 1); dd.put("packageServiceId", packId);
         dd.put("serviceGroup", SERVICE_GROUP); dd.put("serviceType", SERVICE_TYPE);
-        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", "1");
+        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", packIdentifier);
         dd.putNull("description"); dd.putNull("note");
         dd.putNull("provinceId"); dd.putNull("districtId"); dd.putNull("wardId");
         dd.put("address", ""); dd.put("addressFull", ""); dd.put("provinceName", ""); dd.put("districtName", ""); dd.put("wardName", "");
@@ -160,10 +165,45 @@ public class InsertSmHostingRegistrationGenerator implements Generator {
         ObjectNode ddw = MAPPER.createObjectNode();
         ddw.set("dataDetail", dd); ddw.set("serviceDetails", MAPPER.createArrayNode());
 
+        // Build dataDetails: type=1 main pack + type=2 product services
+        com.fasterxml.jackson.databind.node.ArrayNode dataDetails = MAPPER.createArrayNode().add(ddw);
+        if (productServicesJson != null && !productServicesJson.isBlank()) {
+            try {
+                com.fasterxml.jackson.databind.JsonNode psArr = MAPPER.readTree(productServicesJson);
+                if (psArr.isArray()) {
+                    for (com.fasterxml.jackson.databind.JsonNode ps : psArr) {
+                        int psId = ps.path("id").asInt(); if (psId == 0) continue;
+                        long psPrice = ps.path("unitPrice").asLong(0);
+                        int psQty = ps.path("quantity").asInt(1);
+                        int psMonth = ps.path("monthUse").asInt(1);
+                        String psName = ps.path("name").asText("");
+                        String psDet = ps.path("packageDetail").asText("");
+                        int psLic = (int) ps.path("licenseSize").asLong(ps.path("value").asLong(1));
+                        ObjectNode ps2 = MAPPER.createObjectNode();
+                        ps2.put("id", 0); ps2.put("type", 2); ps2.put("packageServiceId", psId);
+                        ps2.put("serviceGroup", SERVICE_GROUP); ps2.put("serviceType", SERVICE_TYPE);
+                        ps2.put("unitPrice", psPrice); ps2.put("quantity", psQty);
+                        ps2.putNull("packageIdentifier"); ps2.putNull("description"); ps2.putNull("note");
+                        ps2.putNull("provinceId"); ps2.putNull("districtId"); ps2.putNull("wardId");
+                        ps2.put("address", ""); ps2.put("addressFull", ""); ps2.put("provinceName", "");
+                        ps2.put("districtName", ""); ps2.put("wardName", "");
+                        ps2.put("contactName", ""); ps2.put("contactPhone", ""); ps2.put("contactEmail", "");
+                        ps2.put("status", 0); ps2.put("name", psName); ps2.put("packageServiceDetail", psDet);
+                        ps2.put("licenseSize", psLic); ps2.put("isLadderPrice", 0); ps2.put("isManualAmount", false);
+                        ps2.put("monthUse", psMonth); ps2.put("intoMoney", psPrice * psQty);
+                        ps2.put("monthUser", psMonth); ps2.put("isAddOn", 0); ps2.put("isTrial", 0); ps2.put("prepaidMonth", 0);
+                        ObjectNode ps2w = MAPPER.createObjectNode();
+                        ps2w.set("dataDetail", ps2); ps2w.set("serviceDetails", MAPPER.createArrayNode());
+                        dataDetails.add(ps2w);
+                    }
+                }
+            } catch (Exception e) { trace(log, "productServicesJson parse lỗi: " + e.getMessage()); }
+        }
+
         ObjectNode smBody = MAPPER.createObjectNode();
         smBody.set("registration", smReg); smBody.set("serviceInfor", serviceInfor);
         smBody.set("materials", MAPPER.createArrayNode()); smBody.set("phoneAttaches", MAPPER.createArrayNode());
-        smBody.set("dataDetails", MAPPER.createArrayNode().add(ddw));
+        smBody.set("dataDetails", dataDetails);
 
         String smUrl = SM_SD_BASE + "/registrations";
         String smResult;

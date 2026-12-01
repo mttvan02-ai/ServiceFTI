@@ -85,6 +85,7 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
                 ParamSpec.number("monthlyFeeContract").label("Cước tháng (VNĐ)").defaultValue(0),
                 ParamSpec.number("dateContractMonth").label("Số tháng sử dụng HĐ").defaultValue(1),
                 ParamSpec.number("limitCreditDay").label("Hạn mức công nợ (ngày)").defaultValue(30),
+                ParamSpec.text("productServicesJson").label("Sản phẩm dịch vụ (JSON)").defaultValue("").hint("Array từ sm.sd.get-services"),
                 ParamSpec.text("effectiveDate").label("Ngày hiệu lực HĐ (yyyy-MM-dd)").defaultValue(LocalDate.now().minusDays(1).toString())
         );
     }
@@ -105,6 +106,7 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName    = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice   = Params.optInt(p, "packPrice", 0);
         int    qty         = (int) Params.optInt(p, "qty", 1);
         int    months      = (int) Params.optInt(p, "months", 1);
@@ -129,6 +131,7 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
         int    dateContractMonth = (int) Params.optInt(p, "dateContractMonth", 1);
         int    limitCreditDay    = (int) Params.optInt(p, "limitCreditDay", 30);
         String effectiveDate     = Params.optString(p, "effectiveDate", LocalDate.now().minusDays(1).toString());
+        String productServicesJson  = Params.optString(p, "productServicesJson", "");
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -147,7 +150,7 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
         serviceInfor.put("id", 0);
         serviceInfor.set("dataValue", dataValue);
 
-        ObjectNode smBody = buildSmBody(smRegistration, serviceInfor, packId, packName, packPrice, qty, months, totalMoney, isAddOn, licenseSize);
+        ObjectNode smBody = buildSmBody(smRegistration, serviceInfor, packId, packName, packPrice, qty, months, totalMoney, isAddOn, licenseSize, packIdentifier);
         String smEndpointUsed = SM_SD_BASE + "/registrations";
         String smResult = callSm(client, smEndpointUsed, smToken, smBody, log, refCode, packId);
 
@@ -178,11 +181,11 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
     }
 
     private ObjectNode buildSmBody(ObjectNode smRegistration, ObjectNode serviceInfor, int packId, String packName,
-            long packPrice, int qty, int months, long totalMoney, int isAddOn, int licenseSize) {
+            long packPrice, int qty, int months, long totalMoney, int isAddOn, int licenseSize, String packIdentifier) {
         ObjectNode d = MAPPER.createObjectNode();
         d.put("id", 0); d.put("type", 1); d.put("packageServiceId", packId);
         d.put("serviceGroup", SERVICE_GROUP); d.put("serviceType", SERVICE_TYPE);
-        d.put("unitPrice", packPrice); d.put("quantity", qty); d.put("packageIdentifier", "1");
+        d.put("unitPrice", packPrice); d.put("quantity", qty); d.put("packageIdentifier", packIdentifier);
         d.putNull("description"); d.putNull("note");
         d.putNull("provinceId"); d.putNull("districtId"); d.putNull("wardId");
         d.put("address", ""); d.put("addressFull", ""); d.put("provinceName", "");

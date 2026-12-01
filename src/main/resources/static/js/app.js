@@ -836,17 +836,21 @@
         serviceGroup: '6000', serviceGroupLabel: 'Điện toán đám mây', serviceType: '6007',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [
-          { key: 'tenantId', label: 'Tenant ID (chọn Tenant hợp lệ)', value: '' },
-          { key: 'userName', label: 'User name', value: 'qcuser' },
-          { key: 'accountName', label: 'Account name', value: 'qc' } ] },
+          { key: 'tenantId', label: 'Loại khởi tạo *', value: '1',
+            hint: '1=Tạo mới | 2=Mua thêm từ tenant có sẵn | 4=Chuyển từ Trial sang Chính thức' },
+          { key: 'userName', label: 'User Name *', value: 'qcuser' },
+          { key: 's3Regions', label: 'S3 Regions *', value: '1',
+            hint: '1=HCM | 2=HN | nhiều vùng: 1,2' },
+          { key: 'accountName', label: 'Account name', value: '',
+            hint: 'Để trống khi Tạo mới; nhập org ID khi Mua thêm/Chuyển Trial' } ] },
       { value: 'sm-hosting-email', label: 'Hosting/Email', supported: true, sdGeneric: true,
         serviceGroup: '6000', serviceGroupLabel: 'Điện toán đám mây', serviceType: '6002',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [
-          { key: 'database', label: 'Database', value: '' },
-          { key: 'serverType', label: 'Server type', value: '' },
-          { key: 'domain', label: 'Domain', value: 'qc-stag' },
-          { key: 'programLanguage', label: 'Program language', value: '' } ] },
+          { key: 'domain', label: 'Tên miền *', value: 'qc-stag' },
+          { key: 'serverType', label: 'Loại server * (1=Windows, 2=Linux)', value: '2' },
+          { key: 'programLanguage', label: 'Ngôn ngữ lập trình', value: '' },
+          { key: 'dataBaseName', label: 'Cơ sở dữ liệu', value: '' } ] },
       { value: 'sm-onmeeting', label: 'OnMeeting', supported: false,
         serviceGroup: '10000', serviceGroupLabel: 'Hội nghị truyền hình', serviceType: '10002',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
@@ -2593,6 +2597,7 @@
           const packId    = chosenPack.id || packOther.id || 0;
           const packName  = chosenPack.name || '';
           const packPrice = packOther.unitPrice || packOther.price || 0;
+          const packIdentifier = packOther.packageIdentifier || packOther.identifier || '1';
 
           const insertLine = addLineOncallcx();
           const svcLabel = (meta?.label || 'OnCallCX').replace(' (SM)', '');
@@ -2611,7 +2616,7 @@
             serviceType: svcType,
             opportunityId, registrationId, taxId, serviceId,
             saleName: saleInput.value.trim(),
-            packId, packName, packPrice,
+            packId, packName, packPrice, packIdentifier,
             qty: parseInt(qtyOncallInput.value, 10) || 1,
             months: parseInt(monthsOncallInput.value, 10) || 1,
             vat: parseInt(vatOncallInput.value, 10) || 10,
@@ -2747,7 +2752,72 @@
     const sdPackStatus  = UI.h('span', { class: 'hint' }, 'bấm "Tải gói" để lấy danh sách');
     const sdDataFieldsBody = UI.h('div', { class: 'field-grid-3' });
     let   sdPacks = [];
+    let   sdAvailableServices = []; // sản phẩm dịch vụ add-on (type=2)
+    let   sdSelectedServices  = []; // [{id, name, unitPrice, quantity, monthUse, value, packageDetail}]
     const sdDataInputs = {};
+    // ── Sản phẩm dịch vụ (type=2 add-ons) ────────────────────────────────────
+    const sdServicesStatus = UI.h('span', { class: 'hint' }, 'bấm "Tải SP dịch vụ" để lấy danh sách');
+    const sdServicesBody   = UI.h('div', { style: 'margin-top: 6px;' });
+
+    function renderSdSelectedServices() {
+      sdServicesBody.innerHTML = '';
+      if (sdSelectedServices.length === 0) {
+        sdServicesBody.appendChild(UI.h('div', { class: 'hint' }, 'Chưa chọn sản phẩm nào'));
+        return;
+      }
+      sdSelectedServices.forEach((sv, idx) => {
+        const qtyInput = UI.h('input', { type: 'number', value: String(sv.quantity), min: '1', style: 'width: 50px; margin: 0 6px;' });
+        qtyInput.addEventListener('change', () => { sdSelectedServices[idx].quantity = parseInt(qtyInput.value, 10) || 1; });
+        const removeBtn = UI.h('button', { class: 'icon-btn', type: 'button', style: 'color: var(--red);' }, '✕');
+        removeBtn.addEventListener('click', () => { sdSelectedServices.splice(idx, 1); renderSdSelectedServices(); });
+        sdServicesBody.appendChild(UI.h('div', { style: 'display:flex; align-items:center; gap:4px; margin: 4px 0;' },
+          removeBtn,
+          UI.h('span', { class: 'hint', style: 'flex:1;' }, `${sv.name} — ${sv.unitPrice.toLocaleString()}đ`),
+          UI.h('span', { class: 'hint' }, 'SL:'), qtyInput
+        ));
+      });
+    }
+    renderSdSelectedServices();
+
+    const sdLoadServicesButton = UI.h('button', {
+      class: 'icon-btn', type: 'button',
+      onclick: async () => {
+        const meta = currentServiceMeta();
+        if (!meta) { sdServicesStatus.textContent = '✗ Chọn dịch vụ trước'; return; }
+        sdServicesStatus.textContent = '⏳ đang tải…';
+        const smEmail = currentSaleEmail();
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(smEmail);
+          const resp = await api.generate('sm.sd.get-services', {
+            smToken,
+            serviceType: parseInt(meta.serviceType, 10),
+            serviceGroup: parseInt(meta.serviceGroup, 10),
+          });
+          sdAvailableServices = resp.result.data.services || [];
+          sdServicesStatus.textContent = `✓ ${sdAvailableServices.length} sản phẩm`;
+          // Show picker
+          if (sdAvailableServices.length === 0) return;
+          const sel = UI.h('select', { class: 'app-select', style: 'margin-top: 6px; max-width: 400px;' });
+          sel.appendChild(UI.h('option', { value: '' }, '— chọn sản phẩm để thêm —'));
+          sdAvailableServices.forEach((sv, i) => {
+            sel.appendChild(UI.h('option', { value: String(i) }, `${sv.name} — ${sv.unitPrice.toLocaleString()}đ`));
+          });
+          const addBtn = UI.h('button', { class: 'icon-btn', type: 'button' }, '+ Thêm');
+          addBtn.addEventListener('click', () => {
+            const idx = parseInt(sel.value, 10);
+            if (isNaN(idx) || !sdAvailableServices[idx]) return;
+            const sv = sdAvailableServices[idx];
+            sdSelectedServices.push({ ...sv, quantity: sv.quantity || 1 });
+            renderSdSelectedServices();
+            sel.value = '';
+          });
+          sdServicesBody.appendChild(UI.h('div', { style: 'display:flex; gap:6px; margin-top: 8px; align-items:center;' }, sel, addBtn));
+        } catch (err) {
+          sdServicesStatus.textContent = '✗ Lỗi: ' + (err.message || err);
+        }
+      },
+    }, 'Tải SP dịch vụ');
+
     const sdBillingName  = UI.h('input', { class: 'app-input', type: 'text', value: 'qc' });
     const sdBillingEmail = UI.h('input', { class: 'app-input', type: 'text', placeholder: 'email thu cước' });
     const sdBillingPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345844589' });
@@ -2777,7 +2847,11 @@
       fields.forEach((f) => {
         const input = UI.h('input', { class: 'app-input', type: 'text', value: f.value || '' });
         sdDataInputs[f.key] = input;
-        sdDataFieldsBody.appendChild(field(f.label || f.key, input));
+        const hintEl = f.hint ? UI.h('div', { class: 'hint', style: 'margin-top:2px; font-size:11px;' }, f.hint) : null;
+        sdDataFieldsBody.appendChild(UI.h('div', {},
+          field(f.label || f.key, input),
+          ...(hintEl ? [hintEl] : [])
+        ));
       });
     }
 
@@ -2834,6 +2908,7 @@
           const serviceId = regData && (regData.data || regData).serviceId;
 
           const po = chosenPack.other || {};
+          const packIdentifierSd = po.packageIdentifier || po.identifier || '1';
           const dataValue = {};
           Object.keys(sdDataInputs).forEach((k) => { dataValue[k] = sdDataInputs[k].value; });
 
@@ -2858,7 +2933,7 @@
             serviceGroup: parseInt(meta.serviceGroup, 10),
             serviceType: parseInt(meta.serviceType, 10),
             saleName: saleInput.value.trim(),
-            packId: chosenPack.id, packName: chosenPack.name || '',
+            packId: chosenPack.id, packName: chosenPack.name || '', packIdentifier: packIdentifierSd,
             packPrice: po.unitPrice || 0,
             qty: parseInt(sdQtyInput.value, 10) || 1,
             months: parseInt(sdMonthsInput.value, 10) || po.monthUse || 1,
@@ -2866,6 +2941,8 @@
             isAddOn: po.isAddOn || 0,
             licenseSize: po.licenseSize || 1,
             serviceInforJson: JSON.stringify(dataValue),
+            ...dataValue,
+            productServicesJson: sdSelectedServices.length > 0 ? JSON.stringify(sdSelectedServices) : '',
             billingEmail: sdBillingEmail.value.trim() || saleEmail,
             billingName: sdBillingName.value.trim() || 'qc',
             billingPhone: sdBillingPhone.value.trim(),
@@ -2910,6 +2987,10 @@
       UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
         UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Thông số dịch vụ (serviceInfor)'),
         sdDataFieldsBody),
+      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Sản phẩm dịch vụ (add-on)'),
+        UI.h('div', { style: 'margin-bottom: 6px;' }, sdLoadServicesButton, ' ', sdServicesStatus),
+        sdServicesBody),
       UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
         UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ thu cước'),
         UI.h('div', { class: 'field-grid-3' },

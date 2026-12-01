@@ -78,6 +78,7 @@ public class InsertSmOffice365RegistrationGenerator implements Generator {
                 ParamSpec.number("monthlyFeeContract").label("Cước tháng (VNĐ)").defaultValue(0),
                 ParamSpec.number("dateContractMonth").label("Số tháng sử dụng HĐ").defaultValue(1),
                 ParamSpec.number("limitCreditDay").label("Hạn mức công nợ (ngày)").defaultValue(30),
+                ParamSpec.text("productServicesJson").label("Sản phẩm dịch vụ (JSON)").defaultValue("").hint("Array từ sm.sd.get-services"),
                 ParamSpec.text("effectiveDate").label("Ngày hiệu lực HĐ (yyyy-MM-dd)").defaultValue(LocalDate.now().minusDays(1).toString())
         );
     }
@@ -98,6 +99,7 @@ public class InsertSmOffice365RegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName    = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice   = Params.optInt(p, "packPrice", 0);
         int    qty         = (int) Params.optInt(p, "qty", 1);
         int    months      = (int) Params.optInt(p, "months", 1);
@@ -122,6 +124,7 @@ public class InsertSmOffice365RegistrationGenerator implements Generator {
         int    dateContractMonth = (int) Params.optInt(p, "dateContractMonth", 1);
         int    limitCreditDay    = (int) Params.optInt(p, "limitCreditDay", 30);
         String effectiveDate     = Params.optString(p, "effectiveDate", LocalDate.now().minusDays(1).toString());
+        String productServicesJson  = Params.optString(p, "productServicesJson", "");
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -151,7 +154,7 @@ public class InsertSmOffice365RegistrationGenerator implements Generator {
         ObjectNode dd = MAPPER.createObjectNode();
         dd.put("id", 0); dd.put("type", 1); dd.put("packageServiceId", packId);
         dd.put("serviceGroup", SERVICE_GROUP); dd.put("serviceType", SERVICE_TYPE);
-        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", "1");
+        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", packIdentifier);
         dd.putNull("description"); dd.putNull("note");
         dd.putNull("provinceId"); dd.putNull("districtId"); dd.putNull("wardId");
         dd.put("address", ""); dd.put("addressFull", ""); dd.put("provinceName", ""); dd.put("districtName", ""); dd.put("wardName", "");

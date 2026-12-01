@@ -61,9 +61,13 @@ public class InsertSmHigioRegistrationGenerator implements Generator {
                 ParamSpec.number("vat").label("VAT (%)").defaultValue(10),
                 ParamSpec.number("isAddOn").label("Gói add-on? (0/1)").defaultValue(0),
                 ParamSpec.number("licenseSize").label("License size").defaultValue(1),
-                ParamSpec.text("tenantId").label("Tenant ID (chọn Tenant hợp lệ)").defaultValue(""),
-                ParamSpec.text("userName").label("User name").defaultValue("qcuser"),
-                ParamSpec.text("accountName").label("Account name").defaultValue("qc"),
+                ParamSpec.text("tenantId").label("Loại khởi tạo *").defaultValue("1")
+                        .hint("1=Tạo mới | 2=Mua thêm từ tenant có sẵn | 4=Chuyển từ Trial"),
+                ParamSpec.text("userName").label("User Name *").defaultValue("qcuser"),
+                ParamSpec.text("s3Regions").label("S3 Regions *").defaultValue("1")
+                        .hint("1=HCM | 2=HN | nhiều vùng: 1,2"),
+                ParamSpec.text("accountName").label("Account name").defaultValue("")
+                        .hint("Để trống khi Tạo mới; nhập org ID khi Mua thêm/Chuyển Trial"),
                 ParamSpec.number("locationId").label("Tỉnh/Thành (locationId)").defaultValue(8),
                 ParamSpec.text("billingName").label("Tên liên hệ thanh toán").defaultValue("qc"),
                 ParamSpec.text("billingEmail").label("Email thanh toán").required().placeholder("vanmtt3@fpt.com"),
@@ -76,6 +80,7 @@ public class InsertSmHigioRegistrationGenerator implements Generator {
                 ParamSpec.number("monthlyFeeContract").label("Cước tháng (VNĐ)").defaultValue(0),
                 ParamSpec.number("dateContractMonth").label("Số tháng sử dụng HĐ").defaultValue(1),
                 ParamSpec.number("limitCreditDay").label("Hạn mức công nợ (ngày)").defaultValue(30),
+                ParamSpec.text("productServicesJson").label("Sản phẩm dịch vụ (JSON)").defaultValue("").hint("Array từ sm.sd.get-services"),
                 ParamSpec.text("effectiveDate").label("Ngày hiệu lực HĐ (yyyy-MM-dd)").defaultValue(LocalDate.now().minusDays(1).toString())
         );
     }
@@ -96,15 +101,19 @@ public class InsertSmHigioRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName    = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice   = Params.optInt(p, "packPrice", 0);
         int    qty         = (int) Params.optInt(p, "qty", 1);
         int    months      = (int) Params.optInt(p, "months", 1);
         int    vat         = (int) Params.optInt(p, "vat", 10);
         int    isAddOn     = (int) Params.optInt(p, "isAddOn", 0);
         int    licenseSize = (int) Params.optInt(p, "licenseSize", 1);
-        String tenantId    = Params.optString(p, "tenantId", "");
+        String tenantId    = Params.optString(p, "tenantId", "1");
+        if (tenantId.isBlank()) tenantId = "1";
         String userName    = Params.optString(p, "userName", "qcuser");
-        String accountName = Params.optString(p, "accountName", "qc");
+        String s3Regions   = Params.optString(p, "s3Regions", "1");
+        if (s3Regions.isBlank()) s3Regions = "1";
+        String accountName = Params.optString(p, "accountName", "");
         int    locationId   = (int) Params.optInt(p, "locationId", 8);
         String billingName  = Params.optString(p, "billingName", "qc");
         String billingEmail = Params.requireString(p, "billingEmail");
@@ -118,6 +127,7 @@ public class InsertSmHigioRegistrationGenerator implements Generator {
         int    dateContractMonth = (int) Params.optInt(p, "dateContractMonth", 1);
         int    limitCreditDay    = (int) Params.optInt(p, "limitCreditDay", 30);
         String effectiveDate     = Params.optString(p, "effectiveDate", LocalDate.now().minusDays(1).toString());
+        String productServicesJson  = Params.optString(p, "productServicesJson", "");
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -139,13 +149,20 @@ public class InsertSmHigioRegistrationGenerator implements Generator {
         dataValue.put("tenantId", tenantId);
         dataValue.put("userName", userName);
         dataValue.put("accountName", accountName);
+        // s3Regions: array of region codes (1=HCM, 2=HN)
+        com.fasterxml.jackson.databind.node.ArrayNode s3RegionsArr = MAPPER.createArrayNode();
+        for (String r : s3Regions.split(",")) {
+            String rt = r.trim();
+            if (!rt.isEmpty()) s3RegionsArr.add(rt);
+        }
+        dataValue.set("s3Regions", s3RegionsArr);
         ObjectNode serviceInfor = MAPPER.createObjectNode();
         serviceInfor.put("id", 0); serviceInfor.set("dataValue", dataValue);
 
         ObjectNode dd = MAPPER.createObjectNode();
         dd.put("id", 0); dd.put("type", 1); dd.put("packageServiceId", packId);
         dd.put("serviceGroup", SERVICE_GROUP); dd.put("serviceType", SERVICE_TYPE);
-        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", "1");
+        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", packIdentifier);
         dd.putNull("description"); dd.putNull("note");
         dd.putNull("provinceId"); dd.putNull("districtId"); dd.putNull("wardId");
         dd.put("address", ""); dd.put("addressFull", ""); dd.put("provinceName", ""); dd.put("districtName", ""); dd.put("wardName", "");

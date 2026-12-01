@@ -116,6 +116,7 @@ public class InsertSmSdRegistrationGenerator implements Generator {
                 ParamSpec.number("monthlyFeeContract").label("Cước tháng (VNĐ)").defaultValue(0),
                 ParamSpec.number("dateContractMonth").label("Số tháng sử dụng HĐ").defaultValue(1),
                 ParamSpec.number("limitCreditDay").label("Hạn mức công nợ (ngày)").defaultValue(30),
+                ParamSpec.text("productServicesJson").label("Sản phẩm dịch vụ (JSON)").defaultValue("").hint("Array từ sm.sd.get-services"),
                 ParamSpec.text("effectiveDate").label("Ngày hiệu lực HĐ (yyyy-MM-dd)")
                         .defaultValue(LocalDate.now().minusDays(1).toString())
         );
@@ -143,6 +144,7 @@ public class InsertSmSdRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName  = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice = Params.optInt(p, "packPrice", 0);
         int    qty       = (int) Params.optInt(p, "qty", 1);
         int    months    = (int) Params.optInt(p, "months", 1);
@@ -166,6 +168,7 @@ public class InsertSmSdRegistrationGenerator implements Generator {
         int    dateContractMonth = (int) Params.optInt(p, "dateContractMonth", 1);
         int    limitCreditDay    = (int) Params.optInt(p, "limitCreditDay", 30);
         String effectiveDate     = Params.optString(p, "effectiveDate", LocalDate.now().minusDays(1).toString());
+        String productServicesJson  = Params.optString(p, "productServicesJson", "");
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -230,7 +233,7 @@ public class InsertSmSdRegistrationGenerator implements Generator {
         dataDetailInner.put("serviceType", serviceType);
         dataDetailInner.put("unitPrice", packPrice);
         dataDetailInner.put("quantity", qty);
-        dataDetailInner.put("packageIdentifier", "1");
+        dataDetailInner.put("packageIdentifier", packIdentifier);
         dataDetailInner.putNull("description");
         dataDetailInner.putNull("note");
         dataDetailInner.putNull("provinceId");
