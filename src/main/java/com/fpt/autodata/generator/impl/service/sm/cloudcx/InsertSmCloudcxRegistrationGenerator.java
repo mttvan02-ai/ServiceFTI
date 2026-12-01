@@ -2,7 +2,6 @@ package com.fpt.autodata.generator.impl.service.sm.cloudcx;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fpt.autodata.config.AutodataProperties;
 import com.fpt.autodata.generator.GenerationResult;
@@ -27,33 +26,24 @@ import java.util.Map;
 
 /**
  * Tạo Yêu cầu Hợp đồng (YCHD) cho dịch vụ <b>CloudCX</b>
- * (serviceGroup=13000, serviceType=13001) — generator RIÊNG cho dịch vụ này
- * (mỗi dịch vụ một file để luồng độc lập, dễ bảo trì).
+ * (serviceGroup=13000, serviceType=13001).
  *
- * <p>Flow (giống OnCallCX, cùng họ "oncall"):
- * <ol>
- *   <li>POST {SM_SD_BASE}/registrations — SM SD API tạo registration (serviceInfor + dataDetails)</li>
- *   <li>POST {bmsBase}/registration/{registrationId} — BMS v2 finalize (billing/contract)</li>
- * </ol>
- * Sau đó BGĐ duyệt + CM execute dùng generator chung (chạy theo opportunityId).</p>
+ * <p><b>CloudCX KHÔNG triển khai qua SM.</b> Danh mục "Loại dịch vụ" của SM deploy
+ * (xác nhận live 2026-12-01 trên ftms-stag /sm/v2/sd/deploys) nhóm Tổng đài chỉ có
+ * <b>OncallCX (13007)</b> và <b>Tổng đài oncall (13002)</b>; không có CloudCX. SM SD
+ * reject serviceType 13001 ("The value '13001' is invalid"). Vì vậy generator này CHỈ
+ * đăng ký BMS (POST {bmsBase}/registration/{registrationId}) — không gọi SM SD.</p>
  *
- * <p><b>serviceInfor</b>: SM reject MỌI key lạ (confirmed live 2026-11-30 — gửi
- * domainType/emailServer/domain/crmDomain làm cả gói "Tạo đơn đăng ký dịch vụ thất bại").
- * Nên CHỈ gửi đúng 8 key đã capture của họ oncall. Field domain (Loại domain/email
- * server/CRM domain) của form 13001 KHÔNG bắt buộc (không có dấu *) → bỏ qua là hợp lệ;
- * muốn gửi phải capture đúng key 13001 trước.</p>
- *
- * <p><b>phoneAttaches</b>: chỉ gửi khi có {@code ivoicePhoneNumber} (đính kèm đầu số iVoice).</p>
+ * <p>Sau đó BGĐ duyệt + CM execute dùng generator chung (chạy theo opportunityId).</p>
  */
 @Component
 public class InsertSmCloudcxRegistrationGenerator implements Generator {
 
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final String SM_SD_BASE = "https://ftisapi-stag.fpt.net/sm/v2/sd/api";
     private static final int TIMEOUT_SECONDS = 30;
     private static final int SERVICE_GROUP = 13000;
-    private static final int SERVICE_TYPE  = 13001; // CloudCX
+    private static final int SERVICE_TYPE  = 13001; // CloudCX (BMS) — không có ở SM
 
     private final AutodataProperties properties;
 
@@ -62,14 +52,14 @@ public class InsertSmCloudcxRegistrationGenerator implements Generator {
     }
 
     @Override public String type()        { return "sm.cloudcx.insert-registration"; }
-    @Override public String displayName() { return "Tạo YCHD — CloudCX (SM SD v2 + BMS v2)"; }
+    @Override public String displayName() { return "Tạo YCHD — CloudCX (BMS v2, không qua SM)"; }
     @Override public String category()    { return "SM"; }
     @Override public String description() {
-        return "POST /sm/v2/sd/api/registrations (SM SD) → POST {bmsBase}/registration/{id} (BMS v2). "
-             + "serviceGroup=13000 serviceType=13001 (CloudCX).";
+        return "POST {bmsBase}/registration/{id} (BMS v2). serviceGroup=13000 serviceType=13001 (CloudCX). "
+             + "CloudCX KHÔNG có bước triển khai SM nên không gọi SM SD.";
     }
     @Override public String signature() {
-        return "POST {SM_SD_BASE}/registrations, POST {bmsBase}/registration/{registrationId}";
+        return "POST {bmsBase}/registration/{registrationId}";
     }
 
     @Override
@@ -77,36 +67,21 @@ public class InsertSmCloudcxRegistrationGenerator implements Generator {
         return List.of(
                 ParamSpec.password("bmsToken").label("BMS Bearer token").required()
                         .hint("lấy qua generator auth.get-token-api"),
-                ParamSpec.password("smToken").label("SM Bearer token").required()
-                        .hint("lấy qua generator auth.get-sm-token-api"),
+                ParamSpec.password("smToken").label("SM Bearer token (không dùng)")
+                        .hint("CloudCX KHÔNG triển khai qua SM — giữ để tương thích form, có thể bỏ trống"),
 
                 ParamSpec.text("opportunityId").label("Mã cơ hội").required().placeholder("CH00086724"),
                 ParamSpec.number("registrationId").label("Registration ID").required()
                         .hint("số sau dấu _ trong RefCode"),
-                ParamSpec.text("taxId").label("Mã số thuế KH").required().placeholder("0300608064"),
+                ParamSpec.text("taxId").label("Mã số thuế KH").defaultValue("").placeholder("0300608064"),
                 ParamSpec.number("serviceId").label("Service ID (BMS)").required()
                         .hint("GET /registration/{id}.data.serviceId"),
                 ParamSpec.text("saleName").label("Sale username (BMS)").required().placeholder("thitlh"),
 
-                // Gói dịch vụ
+                // Gói dịch vụ (hiển thị/tham chiếu)
                 ParamSpec.number("packId").label("ID gói dịch vụ (packId)").required()
-                        .hint("lấy từ sm.service-packs (serviceType=13001)"),
+                        .hint("lấy từ sm.service-packs"),
                 ParamSpec.text("packName").label("Tên gói dịch vụ").required().placeholder("Oncall Mini"),
-                ParamSpec.number("packPrice").label("Giá gói (đ/tháng)").defaultValue(0),
-                ParamSpec.number("qty").label("Số lượng gói").defaultValue(1),
-                ParamSpec.number("months").label("Số tháng sử dụng").defaultValue(1),
-                ParamSpec.number("vat").label("VAT (%)").defaultValue(10),
-
-                // serviceInfor (8 key họ oncall)
-                ParamSpec.text("emailCrmCx").label("Email user CRM/CX").defaultValue("")
-                        .hint("map vào serviceInfor.userName + phoneAttach"),
-                ParamSpec.text("modemInfo").label("Thông tin modem (site KHG)").defaultValue("KH-stg"),
-                ParamSpec.text("serviceInforJson").label("serviceInfor.dataValue (JSON, nâng cao)").defaultValue("")
-                        .hint("để trống = shape mặc định 8 key; override toàn bộ nếu cần"),
-
-                // phoneAttaches (tuỳ chọn)
-                ParamSpec.text("ivoiceContract").label("Số HĐ Voice đính kèm").defaultValue(""),
-                ParamSpec.text("ivoicePhoneNumber").label("Đầu số iVoice đính kèm").defaultValue(""),
 
                 // BMS contact fields
                 ParamSpec.number("locationId").label("Tỉnh/Thành (locationId)").defaultValue(8),
@@ -131,13 +106,11 @@ public class InsertSmCloudcxRegistrationGenerator implements Generator {
     @Override
     public GenerationResult generate(Map<String, Object> p) {
         String bmsToken = Params.requireString(p, "bmsToken");
-        String smToken  = Params.requireString(p, "smToken");
         String bmsBase  = properties.getApi().getBaseUrl().replaceAll("/$", "");
 
         String opportunityId  = Params.requireString(p, "opportunityId");
         int    registrationId = (int) Params.optInt(p, "registrationId", 0);
         if (registrationId == 0) throw new GeneratorException("registrationId là bắt buộc");
-        String taxId     = Params.requireString(p, "taxId");
         int    serviceId = (int) Params.optInt(p, "serviceId", 0);
         if (serviceId == 0) throw new GeneratorException("serviceId là bắt buộc");
         String saleName  = Params.requireString(p, "saleName");
@@ -146,16 +119,6 @@ public class InsertSmCloudcxRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName  = Params.requireString(p, "packName");
-        long   packPrice = Params.optInt(p, "packPrice", 0);
-        int    qty       = (int) Params.optInt(p, "qty", 1);
-        int    months    = (int) Params.optInt(p, "months", 1);
-        int    vat       = (int) Params.optInt(p, "vat", 10);
-
-        String serviceInforJson = Params.optString(p, "serviceInforJson", "");
-        String emailCrmCx       = Params.optString(p, "emailCrmCx", "");
-        String modemInfo        = Params.optString(p, "modemInfo", "KH-stg");
-        String ivoiceContract   = Params.optString(p, "ivoiceContract", "");
-        String ivoicePhoneNumber = Params.optString(p, "ivoicePhoneNumber", "");
 
         int    locationId   = (int) Params.optInt(p, "locationId", 8);
         String billingName  = Params.optString(p, "billingName", "qc");
@@ -177,134 +140,9 @@ public class InsertSmCloudcxRegistrationGenerator implements Generator {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(TIMEOUT_SECONDS)).build();
 
-        long totalMoney = packPrice * qty;
-        String saleUsername = saleName.contains("@") ? saleName.split("@")[0] : saleName;
+        trace(log, "CloudCX không triển khai qua SM — bỏ bước SM SD, chỉ đăng ký BMS.");
 
-        // ── Step 1: SM SD — POST /registrations ─────────────────────────────────
-        ObjectNode smRegistration = MAPPER.createObjectNode();
-        smRegistration.put("id", 0);
-        smRegistration.put("objId", 0);
-        smRegistration.put("taxId", taxId != null ? taxId : "");
-        smRegistration.put("opportunityCode", opportunityId);
-        smRegistration.putNull("contractCode");
-        smRegistration.put("refCode", refCode);
-        smRegistration.put("serviceGroup", SERVICE_GROUP);
-        smRegistration.put("serviceType", SERVICE_TYPE);
-        smRegistration.put("status", 0);
-        smRegistration.put("attachFile", "[]");
-        smRegistration.put("attachFileMaterial", "[]");
-        smRegistration.putNull("note");
-        smRegistration.put("initServiceCharge", 0);
-        smRegistration.put("discount", 0);
-        smRegistration.put("discountType", 2);
-        smRegistration.put("totalMoney", totalMoney);
-        smRegistration.put("discountProduct", 0);
-        smRegistration.put("discountTypeProduct", 2);
-        smRegistration.put("totalMoneyProduct", 0);
-        smRegistration.put("vat", vat);
-        smRegistration.putNull("description");
-        smRegistration.put("isTrialContract", 0);
-        smRegistration.put("createUser", saleUsername);
-        smRegistration.put("requestType", 1);
-
-        // serviceInfor.dataValue — passthrough nếu có, không thì 8 key họ oncall
-        ObjectNode dataValue;
-        if (serviceInforJson != null && !serviceInforJson.isBlank()) {
-            try {
-                JsonNode parsed = MAPPER.readTree(serviceInforJson);
-                dataValue = parsed.isObject() ? (ObjectNode) parsed : defaultDataValue(emailCrmCx, modemInfo);
-            } catch (Exception e) {
-                throw new GeneratorException("serviceInforJson không phải JSON object hợp lệ: " + e.getMessage(), e);
-            }
-        } else {
-            dataValue = defaultDataValue(emailCrmCx, modemInfo);
-        }
-        ObjectNode serviceInfor = MAPPER.createObjectNode();
-        serviceInfor.put("id", 0);
-        serviceInfor.set("dataValue", dataValue);
-
-        ObjectNode dataDetailInner = MAPPER.createObjectNode();
-        dataDetailInner.put("id", 0);
-        dataDetailInner.put("type", 1);
-        dataDetailInner.put("packageServiceId", packId);
-        dataDetailInner.put("serviceGroup", SERVICE_GROUP);
-        dataDetailInner.put("serviceType", SERVICE_TYPE);
-        dataDetailInner.put("unitPrice", packPrice);
-        dataDetailInner.put("quantity", qty);
-        dataDetailInner.put("packageIdentifier", "1");
-        dataDetailInner.putNull("description");
-        dataDetailInner.putNull("note");
-        dataDetailInner.put("provinceId", locationId);
-        dataDetailInner.put("districtId", districtId > 0 ? districtId : 1000009697);
-        dataDetailInner.put("wardId", districtId > 0 ? districtId : 1000009697);
-        dataDetailInner.put("address", "22");
-        dataDetailInner.put("addressFull", "22, Phường An Đông, Thành phố Hồ Chí Minh");
-        dataDetailInner.put("provinceName", "Thành phố Hồ Chí Minh");
-        dataDetailInner.put("districtName", "Phường An Đông");
-        dataDetailInner.put("wardName", "Phường An Đông");
-        dataDetailInner.put("contactName", billingName);
-        dataDetailInner.put("contactPhone", billingPhone);
-        dataDetailInner.put("contactEmail", billingEmail != null && !billingEmail.isBlank() ? billingEmail : emailCrmCx);
-        dataDetailInner.put("status", 0);
-        dataDetailInner.put("name", packName);
-        dataDetailInner.put("packageServiceDetail", "");
-        dataDetailInner.put("licenseSize", 0);
-        dataDetailInner.put("isLadderPrice", 0);
-        dataDetailInner.put("isManualAmount", false);
-        dataDetailInner.put("monthUse", months);
-        dataDetailInner.put("intoMoney", totalMoney);
-        dataDetailInner.put("monthUser", months);
-        dataDetailInner.put("isAddOn", 0);
-        dataDetailInner.put("isTrial", 0);
-        dataDetailInner.put("prepaidMonth", 0);
-        ObjectNode dataDetailWrapper = MAPPER.createObjectNode();
-        dataDetailWrapper.set("dataDetail", dataDetailInner);
-        dataDetailWrapper.set("serviceDetails", MAPPER.createArrayNode());
-
-        ObjectNode smBody = MAPPER.createObjectNode();
-        smBody.set("registration", smRegistration);
-        smBody.set("serviceInfor", serviceInfor);
-        smBody.set("materials", MAPPER.createArrayNode());
-        ArrayNode phoneAttaches = MAPPER.createArrayNode();
-        if (ivoicePhoneNumber != null && !ivoicePhoneNumber.isBlank()) {
-            ObjectNode phoneAttach = MAPPER.createObjectNode();
-            phoneAttach.put("id", 0);
-            phoneAttach.put("provider", 1);
-            phoneAttach.put("phoneNumber", ivoicePhoneNumber);
-            phoneAttach.put("contractIvoice", ivoiceContract);
-            phoneAttach.put("ipHost", "1.1.11.1");
-            phoneAttach.put("port", "80");
-            phoneAttach.put("callIOFormat", "2");
-            phoneAttach.put("extensionInfor", "");
-            phoneAttach.put("userCRMEmail", emailCrmCx);
-            phoneAttach.put("userCRMRole", 2);
-            phoneAttach.put("deployType", 0);
-            phoneAttaches.add(phoneAttach);
-        }
-        smBody.set("phoneAttaches", phoneAttaches);
-        smBody.set("dataDetails", MAPPER.createArrayNode().add(dataDetailWrapper));
-
-        String smEndpointUsed = SM_SD_BASE + "/registrations";
-        String smResult;
-        trace(log, "POST " + smEndpointUsed + " serviceType=" + SERVICE_TYPE + " opportunityCode=" + opportunityId + " packId=" + packId);
-        try {
-            JsonNode smResp = postJson(client, smEndpointUsed, smToken, toJson(smBody), log);
-            smResult = smResp != null ? smResp.toString() : "{}";
-            boolean smSuccess = smResp != null && smResp.path("success").asBoolean(false);
-            if (smSuccess) {
-                trace(log, "SM SD POST /registrations OK");
-            } else {
-                String smMsg = smResp != null ? smResp.path("error").path("message").asText("?") : "?";
-                trace(log, "SM SD POST /registrations NOTOK: " + smMsg + " — tiếp tục BMS");
-                smResult = "sm-failed: " + smMsg;
-            }
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM SD POST lỗi: " + m.substring(0, Math.min(250, m.length())) + " — tiếp tục BMS");
-            smResult = "sm-exception: " + m.substring(0, Math.min(250, m.length()));
-        }
-
-        // ── Step 2: BMS v2 — POST /registration/{registrationId} ─────────────────
+        // ── BMS v2 — POST /registration/{registrationId} ─────────────────────────
         String effectiveDatetime = effectiveDate + "T00:00:00";
         long contractValue = feeContract + monthlyFee;
 
@@ -428,29 +266,11 @@ public class InsertSmCloudcxRegistrationGenerator implements Generator {
                 .put("serviceType", SERVICE_TYPE)
                 .put("packId", packId)
                 .put("packName", packName)
-                .put("smEndpointUsed", smEndpointUsed)
-                .put("smResult", smResult)
+                .put("smResult", "skipped: CloudCX không triển khai qua SM (serviceType 13001)")
                 .put("status", bmsStatus)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
                 .build();
-    }
-
-    /**
-     * serviceInfor.dataValue mặc định — ĐÚNG 8 key họ oncall (đã capture OnCallCX, SM accept).
-     * KHÔNG thêm key lạ (domainType/emailServer/domain/crmDomain) — SM reject cả gói.
-     */
-    private ObjectNode defaultDataValue(String emailCrmCx, String modemInfo) {
-        ObjectNode dv = MAPPER.createObjectNode();
-        dv.put("configDate", "");
-        dv.put("userName", emailCrmCx != null ? emailCrmCx : "");
-        dv.put("company", "");
-        dv.put("password", "");
-        dv.put("recodingFileStogeTime", "45");
-        dv.put("voiceMailStogeTime", "45");
-        dv.put("channelModem", modemInfo != null ? modemInfo : "KH-stg");
-        dv.put("initType", "1");
-        return dv;
     }
 
     private JsonNode postJson(HttpClient client, String url, String bearerToken, String body, List<String> log) {
