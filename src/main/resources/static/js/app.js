@@ -170,7 +170,7 @@
     if (cached && (Date.now() - cached.fetchedAt) < TOKEN_CACHE_TTL_MS) {
       return { token: cached.token, cached: true };
     }
-    const resp = await api.generate('auth.get-cm-token', { username: email, password: DEFAULT_OTP_PASSWORD });
+    const resp = await api.generate('auth.get-cm-token-api', { username: email, password: DEFAULT_OTP_PASSWORD });
     const token = resp.result.data.cmToken;
     cmTokenCache.set(email, { token, fetchedAt: Date.now() });
     return { token, cached: false };
@@ -836,11 +836,9 @@
         serviceGroup: '6000', serviceGroupLabel: 'Điện toán đám mây', serviceType: '6007',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [
-          { key: 'tenantId', label: 'Loại khởi tạo *', value: '1',
+          { key: 'initType', label: 'Loại khởi tạo *', value: '1',
             hint: '1=Tạo mới | 2=Mua thêm từ tenant có sẵn | 4=Chuyển từ Trial sang Chính thức' },
           { key: 'userName', label: 'User Name *', value: 'qcuser' },
-          { key: 's3Regions', label: 'S3 Regions *', value: '1',
-            hint: '1=HCM | 2=HN | nhiều vùng: 1,2' },
           { key: 'accountName', label: 'Account name', value: '',
             hint: 'Để trống khi Tạo mới; nhập org ID khi Mua thêm/Chuyển Trial' } ] },
       { value: 'sm-hosting-email', label: 'Hosting/Email', supported: true, sdGeneric: true,
@@ -2416,7 +2414,7 @@
     //   { bgdEmail, cmEmail, addLine, svcLabel }. Tái dùng generator chung:
     //   registration.approve-bms (BGĐ) · cskh.cm-execute (new-CM/DEM) · registration.approve-cm (sync).
     async function runSmAutoApprove(opportunityId, opts) {
-      const { bgdEmail, cmEmail, addLine, svcLabel } = opts;
+      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true } = opts;
 
       // ── Bước 1: BGĐ duyệt ──────────────────────────────────────────────────
       const bgdLine = addLine();
@@ -2463,17 +2461,19 @@
         return;
       }
 
-      // ── Bước 3: old-CM token để sync BMS v2 ────────────────────────────────
-      const oldCmLine = addLine();
-      oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
+      // ── Bước 3: old-CM token — bỏ qua cho SM (new-CM đã sync BMS v2 rồi) ──
       let oldCmToken = null;
-      try {
-        const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
-        oldCmToken = token;
-        oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
-      } catch (err) {
-        oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
-        oldCmLine.classList.add('is-error');
+      if (!skipOldCm) {
+        const oldCmLine = addLine();
+        oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
+        try {
+          const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
+          oldCmToken = token;
+          oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
+        } catch (err) {
+          oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
+          oldCmLine.classList.add('is-error');
+        }
       }
 
       // ── Chạy từng CMR code ─────────────────────────────────────────────────
@@ -2483,7 +2483,7 @@
         execLine.textContent = `⏳ new-CM thực hiện YCHD ${svcLabel} ${regCode}…`;
         let newCmDone = false;
         try {
-          const resp = await api.generate('cskh.cm-execute', { cmToken: newCmToken, regCode });
+          const resp = await api.generate('sm.sd.cm-execute', { cmToken: newCmToken, regCode });
           const d = resp.result.data;
           execLine.textContent = d.skipped
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
@@ -2826,7 +2826,7 @@
     const sdTechPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345855458' });
     const autoApproveSd = UI.h('input', { type: 'checkbox' });
     const sdBgdApprover = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width:160px;display:inline-block;' });
-    const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width:160px;display:inline-block;' });
+    const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
     const statusSd = UI.h('div', { class: 'gen-status' });
     function addLineSd() { const p = UI.h('p', { class: 'log-line' }); statusSd.appendChild(p); return p; }
     const sdHint = UI.h('div', { class: 'hint', style: 'margin-bottom:8px;' }, '');
@@ -2939,7 +2939,9 @@
             months: parseInt(sdMonthsInput.value, 10) || po.monthUse || 1,
             vat: parseInt(sdVatInput.value, 10) || 10,
             isAddOn: po.isAddOn || 0,
-            licenseSize: po.licenseSize || 1,
+            licenseSize: po.licenseSize || 0,
+            isLadderPrice: po.isLadderPrice || 0,
+            prepaidMonth: po.prepaidMonth || 0,
             serviceInforJson: JSON.stringify(dataValue),
             ...dataValue,
             productServicesJson: sdSelectedServices.length > 0 ? JSON.stringify(sdSelectedServices) : '',
