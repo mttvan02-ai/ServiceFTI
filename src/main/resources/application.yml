@@ -43,6 +43,8 @@ autodata:
     base-url: https://ftms-stag.fpt.net
     screenshot-on-error: true
     screenshot-dir: screenshots
+    # Để trống = tự khớp Chrome đang cài. Ghim khi cần, vd: CHROMEDRIVER_VERSION=158.0.8127.88
+    chromedriver-version: ${CHROMEDRIVER_VERSION:}
   # Direct REST calls to the BMS backend — bypasses Selenium entirely.
   # Used by API-based generators (opportunity.api) which are far more
   # reliable than driving the UI through WebDriver.

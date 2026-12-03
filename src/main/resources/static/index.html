@@ -18,7 +18,7 @@
         rel="stylesheet">
 
   <!-- App styles (must come AFTER Bootstrap so we override cleanly) -->
-  <link rel="stylesheet" href="styles/main.css" />
+  <link rel="stylesheet" href="/styles/main.css?v=2" />
 </head>
 <body>
 
@@ -129,9 +129,12 @@
           integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
           crossorigin="anonymous"></script>
 
-  <!-- App modules (cache-busted: bump v=N when JS changes) -->
-  <script src="js/api.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/app.js"></script>
+  <!-- App modules (cache-busted: bump v=N when JS changes). Absolute paths (leading /) —
+       page is also served at /ivoice, /sm, /mes, /idc, /ll (WebConfig forward:/index.html,
+       browser URL stays at that path) so relative "js/..." would resolve against e.g. /ll/js/...
+       and 404; absolute paths always resolve against the real static root regardless of path. -->
+  <script src="/js/api.js?v=22"></script>
+  <script src="/js/ui.js?v=22"></script>
+  <script src="/js/app.js?v=22"></script>
 </body>
 </html>

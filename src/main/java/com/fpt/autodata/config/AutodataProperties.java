@@ -56,6 +56,11 @@ public class AutodataProperties {
         private boolean screenshotOnError = true;
         /** Directory where error screenshots are written. */
         private String screenshotDir = "screenshots";
+        /** Pin a specific ChromeDriver version; blank = auto-match the installed Chrome. */
+        private String chromedriverVersion;
+
+        public String getChromedriverVersion() { return chromedriverVersion; }
+        public void setChromedriverVersion(String v) { this.chromedriverVersion = v; }
 
         public boolean isHeadless() { return headless; }
         public void setHeadless(boolean headless) { this.headless = headless; }
