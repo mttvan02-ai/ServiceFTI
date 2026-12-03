@@ -63,12 +63,9 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
                 ParamSpec.number("licenseSize").label("License size").defaultValue(0),
                 ParamSpec.number("isLadderPrice").label("Ladder price? (0/1) — lấy từ pack").defaultValue(0),
                 ParamSpec.number("prepaidMonth").label("Prepaid month — lấy từ pack").defaultValue(0),
-                ParamSpec.text("company").label("Company").defaultValue("QC"),
-                ParamSpec.text("userName").label("User name").defaultValue("qcuser"),
-                ParamSpec.text("broadcastLimit").label("Broadcast limit").defaultValue("0"),
+                ParamSpec.text("broadcastLimit").label("Broadcast limit (số đường thoại)").defaultValue("500000"),
                 ParamSpec.text("doNotCall").label("Do not call").defaultValue("2"),
                 ParamSpec.text("portal").label("Portal").defaultValue("https://autocall.oncallcx.vn/"),
-                ParamSpec.password("password").label("Password").defaultValue(""),
                 ParamSpec.number("locationId").label("Tỉnh/Thành (locationId)").defaultValue(8),
                 ParamSpec.text("billingName").label("Tên liên hệ thanh toán").defaultValue("qc"),
                 ParamSpec.text("billingEmail").label("Email thanh toán").defaultValue("qc@fpt.com"),
@@ -111,12 +108,9 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         int    licenseSize  = (int) Params.optInt(p, "licenseSize", 0);
         int    isLadderPrice = (int) Params.optInt(p, "isLadderPrice", 0);
         int    prepaidMonth = (int) Params.optInt(p, "prepaidMonth", 0);
-        String company        = Params.optString(p, "company", "QC");
-        String userName       = Params.optString(p, "userName", "qcuser");
-        String broadcastLimit = Params.optString(p, "broadcastLimit", "0");
+        String broadcastLimit = Params.optString(p, "broadcastLimit", "500000");
         String doNotCall      = Params.optString(p, "doNotCall", "2");
         String portal         = Params.optString(p, "portal", "https://autocall.oncallcx.vn/");
-        String password       = Params.optString(p, "password", "");
         int    locationId   = (int) Params.optInt(p, "locationId", 8);
         String billingName  = Params.optString(p, "billingName", "qc");
         String billingEmail = Params.optString(p, "billingEmail", "qc@fpt.com");
@@ -148,13 +142,11 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         smReg.put("totalMoneyProduct", 0); smReg.put("vat", vat); smReg.putNull("description");
         smReg.put("isTrialContract", 0); smReg.put("createUser", saleUsername); smReg.put("requestType", 1);
 
+        // serviceInfor.dataValue — chỉ 3 fields (confirmed live 2026-12-03 CH00086839_101123)
         ObjectNode dataValue = MAPPER.createObjectNode();
-        dataValue.put("company", company);
-        dataValue.put("userName", userName);
-        dataValue.put("broadcastLimit", broadcastLimit);
-        dataValue.put("doNotCall", doNotCall);
         dataValue.put("portal", portal);
-        dataValue.put("password", password);
+        dataValue.put("doNotCall", doNotCall);
+        dataValue.put("broadcastLimit", broadcastLimit);
         ObjectNode serviceInfor = MAPPER.createObjectNode();
         serviceInfor.put("id", 0); serviceInfor.set("dataValue", dataValue);
 
