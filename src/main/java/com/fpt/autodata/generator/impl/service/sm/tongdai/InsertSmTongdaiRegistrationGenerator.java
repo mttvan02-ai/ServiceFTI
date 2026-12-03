@@ -156,6 +156,7 @@ public class InsertSmTongdaiRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName  = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice = Params.optInt(p, "packPrice", 0);
         int    qty       = (int) Params.optInt(p, "qty", 1);
         int    months    = (int) Params.optInt(p, "months", 1);
@@ -248,7 +249,7 @@ public class InsertSmTongdaiRegistrationGenerator implements Generator {
         dataDetailInner.put("serviceType", serviceType);
         dataDetailInner.put("unitPrice", packPrice);
         dataDetailInner.put("quantity", qty);
-        dataDetailInner.put("packageIdentifier", "1");
+        dataDetailInner.put("packageIdentifier", packIdentifier);
         dataDetailInner.putNull("description");
         dataDetailInner.putNull("note");
         dataDetailInner.put("provinceId", locationId);
