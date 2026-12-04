@@ -76,7 +76,13 @@ public class Cm1800ExecuteGenerator implements Generator {
                         .placeholder("CMR2614715")
                         .hint("lấy từ kết quả voice1800.approve-registration → regCodes[0]"),
                 ParamSpec.text("noteOfApprover").label("Ghi chú của CM")
-                        .defaultValue("Tao HD tu dong qua tool")
+                        .defaultValue("Tao HD tu dong qua tool"),
+                ParamSpec.number("paymentTerm").label("Kỳ thanh toán (tháng)")
+                        .hint("Không bắt buộc — ví dụ: 1, 3, 6, 12. Để trống thì không gửi field này"),
+                ParamSpec.number("limitCreditDay").label("Hạn mức công nợ (ngày)").defaultValue(30),
+                ParamSpec.number("isReconciliation").label("Điều khoản đối soát (0=Không, 1=Có)").defaultValue(0),
+                ParamSpec.text("cusAcceptanceDate").label("Ngày KH nghiệm thu")
+                        .hint("Mặc định = hôm nay. Format: yyyy-MM-dd'T'HH:mm:ss")
         );
     }
 
@@ -86,6 +92,11 @@ public class Cm1800ExecuteGenerator implements Generator {
         String baseUrl       = Params.optString(p, "cmBaseUrl", NEW_CM_BASE).replaceAll("/$", "");
         String regCode       = Params.requireString(p, "regCode");
         String noteOfApprover = Params.optString(p, "noteOfApprover", "Tao HD tu dong qua tool");
+        int paymentTerm = Params.optInt(p, "paymentTerm", 0);
+        int limitCreditDay = Params.optInt(p, "limitCreditDay", 30);
+        int isReconciliation = Params.optInt(p, "isReconciliation", 0);
+        String cusAcceptanceDate = Params.optString(p, "cusAcceptanceDate",
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")));
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -176,8 +187,15 @@ public class Cm1800ExecuteGenerator implements Generator {
             Map<String, Object> createBody = new LinkedHashMap<>();
             createBody.put("cmrTransactionId", crTransactionId);
             createBody.put("noteOfApprover", noteOfApprover);
+            if (paymentTerm > 0) createBody.put("paymentTerm", paymentTerm);
+            createBody.put("limitCreditDay", limitCreditDay);
+            createBody.put("isReconciliation", isReconciliation);
+            createBody.put("cusAcceptanceDate", cusAcceptanceDate);
             String createUrl = baseUrl + "/registrations/create-contract";
             trace(log, "POST " + createUrl + " cmrTransactionId=" + crTransactionId
+                    + " paymentTerm=" + (paymentTerm > 0 ? paymentTerm : "null")
+                    + " limitCreditDay=" + limitCreditDay + " isReconciliation=" + isReconciliation
+                    + " cusAcceptanceDate=" + cusAcceptanceDate
                     + " (isContractTemp=" + isContractTemp + " → finalize + đồng bộ BMS)");
             postJson(client, createUrl, cmToken, toJson(createBody), log);
         } else {

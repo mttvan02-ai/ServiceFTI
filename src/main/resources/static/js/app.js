@@ -170,7 +170,7 @@
     if (cached && (Date.now() - cached.fetchedAt) < TOKEN_CACHE_TTL_MS) {
       return { token: cached.token, cached: true };
     }
-    const resp = await api.generate('auth.get-cm-token', { username: email, password: DEFAULT_OTP_PASSWORD });
+    const resp = await api.generate('auth.get-cm-token-api', { username: email, password: DEFAULT_OTP_PASSWORD });
     const token = resp.result.data.cmToken;
     cmTokenCache.set(email, { token, fetchedAt: Date.now() });
     return { token, cached: false };
@@ -715,11 +715,11 @@
     // Cùng 1 card dùng chung infra (lookup cơ hội, SM token) nhưng lọc dropdown
     // dịch vụ theo trang, để trang SM (#sm-page-host) không lẫn dịch vụ ivoice.
     const pageKind = opts.pageKind || 'ivoice';
-    const SM_SERVICE_VALUES = ['oncallcx', 'tongdai-oncall', 'cloudcx', 'oncx',
-      'll-11001', 'll-11002', 'll-11003', 'll-11004', 'll-11005', 'll-11006',
-      'll-11007', 'll-11008', 'll-11009', 'll-11010', 'll-11011', 'll-11012',
-      'll-11013', 'll-11014', 'll-11015', 'll-11016', 'll-11017', 'll-11018',
-      'll-11019', 'll-11020', 'll-11021', 'll-11022', 'll-11023', 'll-11024'];
+    // Dropdown SM = đúng danh mục "Loại dịch vụ" của SM deploy (11 loại,
+    // confirmed live 2026-12-01 /sm/v2/sd/deploys) + OnCallCX + Tổng đài OnCall.
+    const SM_SERVICE_VALUES = ['oncallcx', 'tongdai-oncall',
+      'sm-autocall', 'sm-azure', 'sm-higiocloud', 'sm-hosting-email', 'sm-office365',
+      'sm-onmeeting', 'sm-sdwan', 'sm-window365', 'sm-xinhxinh'];
     const field = (labelText, input, hint) => UI.h('label', { class: 'd-block' },
       UI.h('div', { class: 'field-label' },
         UI.h('span', { class: 'lbl' }, labelText),
@@ -774,116 +774,68 @@
         serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
         serviceType: '13002',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      // CloudCX (13001) & OnCX (13003) — cùng nhóm Tổng đài 13000, tách bộ 4 file
-      // generator riêng (sm.cloudcx.* / sm.oncx.*). Tái dùng form OnCallCX; submit
-      // route sang generator riêng theo serviceType. Test live 2026-11-30 trên CH00086752.
-      { value: 'cloudcx', label: 'CloudCX (SM)', supported: true,
-        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
-        serviceType: '13001',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'oncx', label: 'OnCX (SM)', supported: true,
-        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
-        serviceType: '13003',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      // ── Kênh truyền (SM, serviceGroup=11000) — 24 loại, ID + tên lấy live
-      // từ hệ thống thật 2026-11-30 (master-data/service-types/groups). Hiện ở
-      // dropdown tab SM để chọn; luồng tạo YCHD cho các loại này chưa wire nên
-      // supported:false (chọn xong báo 'chưa hỗ trợ').
-      { value: 'll-11001', label: 'Truyền số liệu - MPLS Layer 3', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11001',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11002', label: 'Truyền số liệu - P2P', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11002',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11003', label: 'Truyền số liệu - Carier Ethernet', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11003',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11004', label: 'Truyền số liệu - MPLS', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11004',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11005', label: 'Truyền số liệu - MPLS Layer 2', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11005',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11006', label: 'Truyen dan - IPLC', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11006',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11007', label: 'Truyen dan - IEPL', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11007',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11008', label: 'Truyen dan - SDH', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11008',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11009', label: 'Truyen dan - WDM', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11009',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11010', label: 'Internet - NIX Only', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11010',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11011', label: 'Internet - IP Transit', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11011',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11012', label: 'Internet - GIA NIX', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11012',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11013', label: 'Internet - GIA Only', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11013',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11014', label: 'Internet - Peering', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11014',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11015', label: 'Internet - 3G', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11015',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11016', label: 'Internet - FTTH', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11016',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11017', label: 'Cloud connect', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11017',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11018', label: 'SDwan + FTTH', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11018',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11019', label: 'SD WAN_ILL', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11019',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11020', label: 'SDWAN40', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11020',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11021', label: 'SDWAN70', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11021',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11022', label: 'SDWAN120', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11022',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11023', label: 'SDWAN200', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11023',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'll-11024', label: 'Internet Vệ Tinh – FPT Starlink', supported: false,
-        serviceGroup: '11000', serviceGroupLabel: 'Kênh truyền',
-        serviceType: '11024',
+      // ── Dịch vụ SM deploy nhóm sd (ngoài họ oncall) — serviceGroup/serviceType
+      // + shape serviceInfor.dataValue (field sdDataFields) lấy live 2026-12-01 từ
+      // init-data.serviceParams (CH00086772). Tất cả route chung generator
+      // sm.sd.insert-registration (sdGeneric:true). dataValue rỗng = không có
+      // serviceInfor (Xinh Xinh/SDwan). OnMeeting chưa có mẫu → supported:false.
+      // AutoCall/HI GIO/Hosting: field có validate (Tenant/enum) — điền đúng value thật.
+      { value: 'sm-azure', label: 'Azure', supported: true, sdGeneric: true,
+        serviceGroup: '2000', serviceGroupLabel: 'Cloud partner', serviceType: '2002',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [
+          { key: 'accessLink', label: 'Access link', value: 'portal.office.com' },
+          { key: 'userName', label: 'User name', value: '' },
+          { key: 'domain', label: 'Domain', value: 'qc-stag' },
+          { key: 'password', label: 'Password', value: '' },
+          { key: 'customerID', label: 'Customer ID', value: '' } ] },
+      { value: 'sm-office365', label: 'Office 365', supported: true, sdGeneric: true,
+        serviceGroup: '2000', serviceGroupLabel: 'Cloud partner', serviceType: '2001',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [
+          { key: 'userName', label: 'User name', value: '' },
+          { key: 'accessLink', label: 'Access link', value: 'portal.office.com' },
+          { key: 'domain', label: 'Domain', value: 'qc-stag' },
+          { key: 'password', label: 'Password', value: '' },
+          { key: 'customerID', label: 'Customer ID', value: '' } ] },
+      { value: 'sm-window365', label: 'Windows 365', supported: true, sdGeneric: true,
+        serviceGroup: '2000', serviceGroupLabel: 'Cloud partner', serviceType: '2003',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [ { key: 'customerID', label: 'Customer ID', value: 'QC001' } ] },
+      { value: 'sm-xinhxinh', label: 'Xinh Xinh', supported: true, sdGeneric: true,
+        serviceGroup: '5000', serviceGroupLabel: 'Dịch vụ phần mềm (SaaS)', serviceType: '5003',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [] },
+      { value: 'sm-sdwan', label: 'SDwan', supported: true, sdGeneric: true,
+        serviceGroup: '9000', serviceGroupLabel: 'Thiết bị', serviceType: '9005',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [] },
+      { value: 'sm-autocall', label: 'AutoCall', supported: true, sdGeneric: true,
+        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài', serviceType: '13009',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [
+          { key: 'portal', label: 'Portal', value: 'https://autocall.oncallcx.vn/' },
+          { key: 'doNotCall', label: 'Do not call', value: '2' },
+          { key: 'broadcastLimit', label: 'Broadcast limit (số đường thoại)', value: '500000' } ] },
+      { value: 'sm-higiocloud', label: 'FPT HI GIO CLOUD', supported: true, sdGeneric: true,
+        serviceGroup: '6000', serviceGroupLabel: 'Điện toán đám mây', serviceType: '6007',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [
+          { key: 'initType', label: 'Loại khởi tạo *', value: '1',
+            hint: '1=Tạo mới | 2=Mua thêm từ tenant có sẵn | 4=Chuyển từ Trial sang Chính thức' },
+          { key: 'userName', label: 'User Name *', value: 'qcuser' },
+          { key: 'accountName', label: 'Account name', value: '',
+            hint: 'Để trống khi Tạo mới; nhập org ID khi Mua thêm/Chuyển Trial' } ] },
+      { value: 'sm-hosting-email', label: 'Hosting/Email', supported: true, sdGeneric: true,
+        serviceGroup: '6000', serviceGroupLabel: 'Điện toán đám mây', serviceType: '6002',
+        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
+        sdDataFields: [
+          { key: 'domain', label: 'Tên miền *', value: 'qc-stag' },
+          { key: 'serverType', label: 'Loại server * (1=Windows, 2=Linux)', value: '2' },
+          { key: 'programLanguage', label: 'Ngôn ngữ lập trình', value: '' },
+          { key: 'dataBaseName', label: 'Cơ sở dữ liệu', value: '' } ] },
+      { value: 'sm-onmeeting', label: 'OnMeeting', supported: false,
+        serviceGroup: '10000', serviceGroupLabel: 'Hội nghị truyền hình', serviceType: '10002',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
     ];
 
@@ -911,7 +863,7 @@
     function currentServiceMeta() { return SERVICE_TYPES.find((t) => t.value === typeSelect.value); }
     // Dịch vụ SM nhóm Tổng đài đã tách bộ 4 file generator riêng → prefix type().
     // null = dùng bộ generic OnCallCX (sm.service-packs / sm.oncall-*).
-    const SM_DEDICATED_PREFIX = { 'tongdai-oncall': 'sm.tongdai-oncall', 'cloudcx': 'sm.cloudcx', 'oncx': 'sm.oncx' };
+    const SM_DEDICATED_PREFIX = { 'tongdai-oncall': 'sm.tongdai-oncall' };
     function smDedicatedPrefix() { return SM_DEDICATED_PREFIX[currentServiceMeta()?.value] || null; }
     // Thay cho cơ chế identity.onChange(fn) trước đây (khi còn 2 card
     // riêng, cần subscribe qua lại) — giờ mọi thứ cùng 1 scope nên gọi
@@ -985,8 +937,7 @@
           fetchServiceId1800(saleEmail, d.registrationId).catch(() => {});
         } else if (svcVal === 'cskh' && d.registrationId) {
           fetchServiceIdCskh(saleEmail, d.registrationId).catch(() => {});
-        } else if (svcVal === 'oncallcx' || svcVal === 'tongdai-oncall'
-                   || svcVal === 'cloudcx' || svcVal === 'oncx') {
+        } else if (svcVal === 'oncallcx' || svcVal === 'tongdai-oncall') {
           prepareOncallcxOnLookup(saleEmail, d).catch(() => {});
         }
       } catch (err) {
@@ -1285,7 +1236,7 @@
     // nên dùng thẳng opportunityCode làm keyword tra cứu, không cần chờ
     // response Tạo trả về Mã YC (chưa quan sát được response thành công
     // thật của InsertRegistration để biết field đó tên gì).
-    const autoApproveCheckbox = UI.h('input', { type: 'checkbox' });
+    const autoApproveCheckbox = UI.h('input', { type: 'checkbox', checked: true });
     // bmsAdminInput: account đăng nhập BMS legacy để thực thi CheckServiceIntegrate + InsertRegistration
     const bmsAdminInput = UI.h('input', { class: 'app-input', type: 'text', value: 'truongnv64', style: 'max-width: 180px; display: inline-block;' });
     // bgdApproverInput: override account BGĐ duyệt — để trống sẽ dùng bgdUsername từ server (registration.lookup)
@@ -1601,7 +1552,7 @@
     const maxCall1800 = UI.h('input', { class: 'app-input', type: 'number', value: '4' });
     const maxValue1800 = UI.h('input', { class: 'app-input', type: 'number', value: '2000000' });
     const status1800 = UI.h('div', { class: 'gen-log' });
-    const autoApprove1800 = UI.h('input', { type: 'checkbox' });
+    const autoApprove1800 = UI.h('input', { type: 'checkbox', checked: true });
     const bgdApprover1800Input = UI.h('input', {
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
@@ -2000,7 +1951,7 @@
         'Đã đổi Nền tảng/Đối tác — bấm "Tải số CSKH" lại.'));
     }));
 
-    const autoApproveCskh = UI.h('input', { type: 'checkbox' });
+    const autoApproveCskh = UI.h('input', { type: 'checkbox', checked: true });
     const bgdApproverCskhInput = UI.h('input', {
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
@@ -2439,17 +2390,18 @@
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
     const cmApproverOncallInput = UI.h('input', {
-      class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 160px; display: inline-block;',
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width: 160px; display: inline-block;',
     });
 
-    // Full approve flow cho OnCallCX — mirror runCskhAutoApprove:
-    // BGĐ approve → new-CM execute (tạo HĐ, trigger DEM→BMS sync) → old-CM sync BMS v2.
-    async function runOncallcxAutoApprove(opportunityId) {
-      const cmEmail = toLoginEmail(cmApproverOncallInput.value.trim());
+    // Full approve flow CHUNG (BGĐ duyệt → new-CM/DEM execute → old-CM sync BMS v2)
+    // — dùng cho mọi dịch vụ SM (OnCallCX + nhóm sd generic). Nhận opts:
+    //   { bgdEmail, cmEmail, addLine, svcLabel }. Tái dùng generator chung:
+    //   registration.approve-bms (BGĐ) · cskh.cm-execute (new-CM/DEM) · registration.approve-cm (sync).
+    async function runSmAutoApprove(opportunityId, opts) {
+      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true } = opts;
 
       // ── Bước 1: BGĐ duyệt ──────────────────────────────────────────────────
-      const bgdEmail = toLoginEmail(bgdApproverOncallInput.value.trim());
-      const bgdLine = addLineOncallcx();
+      const bgdLine = addLine();
       bgdLine.textContent = `⏳ Đăng nhập BGĐ (${bgdEmail})…`;
       let bgdToken;
       try {
@@ -2462,8 +2414,8 @@
         return;
       }
 
-      const approveLine = addLineOncallcx();
-      approveLine.textContent = `⏳ BGĐ duyệt YCHD OnCallCX (${opportunityId})…`;
+      const approveLine = addLine();
+      approveLine.textContent = `⏳ BGĐ duyệt YCHD ${svcLabel} (${opportunityId})…`;
       let regCodes = [];
       try {
         const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
@@ -2475,12 +2427,12 @@
         return;
       }
       if (regCodes.length === 0) {
-        addLineOncallcx().textContent = '⚠ Không tìm được CMR code — dừng trước bước CM';
+        addLine().textContent = '⚠ Không tìm được CMR code — dừng trước bước CM';
         return;
       }
 
       // ── Bước 2: new-CM execute (tạo HĐ, trigger DEM → BMS sync) ───────────
-      const newCmLine = addLineOncallcx();
+      const newCmLine = addLine();
       newCmLine.textContent = `⏳ Lấy new-CM token (${cmEmail})…`;
       let newCmToken;
       try {
@@ -2493,27 +2445,29 @@
         return;
       }
 
-      // ── Bước 3: old-CM token để sync BMS v2 ────────────────────────────────
-      const oldCmLine = addLineOncallcx();
-      oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
+      // ── Bước 3: old-CM token — bỏ qua cho SM (new-CM đã sync BMS v2 rồi) ──
       let oldCmToken = null;
-      try {
-        const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
-        oldCmToken = token;
-        oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
-      } catch (err) {
-        oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
-        oldCmLine.classList.add('is-error');
+      if (!skipOldCm) {
+        const oldCmLine = addLine();
+        oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
+        try {
+          const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
+          oldCmToken = token;
+          oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
+        } catch (err) {
+          oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
+          oldCmLine.classList.add('is-error');
+        }
       }
 
       // ── Chạy từng CMR code ─────────────────────────────────────────────────
       for (const regCode of regCodes) {
         // new-CM execute: tạo HĐ, trigger DEM approval, sync DEM→BMS
-        const execLine = addLineOncallcx();
-        execLine.textContent = `⏳ new-CM thực hiện YCHD OnCallCX ${regCode}…`;
+        const execLine = addLine();
+        execLine.textContent = `⏳ new-CM thực hiện YCHD ${svcLabel} ${regCode}…`;
         let newCmDone = false;
         try {
-          const resp = await api.generate('cskh.cm-execute', { cmToken: newCmToken, regCode });
+          const resp = await api.generate('sm.sd.cm-execute', { cmToken: newCmToken, regCode });
           const d = resp.result.data;
           execLine.textContent = d.skipped
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
@@ -2522,12 +2476,12 @@
         } catch (err) {
           execLine.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err);
           execLine.classList.add('is-error');
-          addLineOncallcx().textContent = `→ Record CHƯA bị khóa. Vào new-CM duyệt DEM tay cho ${regCode}, hoặc dùng nút "Sync CM → BMS v2" sau khi DEM duyệt.`;
+          addLine().textContent = `→ Record CHƯA bị khóa. Vào new-CM duyệt DEM tay cho ${regCode}, hoặc dùng nút "Sync CM → BMS v2" sau khi DEM duyệt.`;
         }
 
         // old-CM sync BMS v2 — chỉ chạy khi new-CM đã finalize
         if (newCmDone && oldCmToken) {
-          const syncLine = addLineOncallcx();
+          const syncLine = addLine();
           syncLine.textContent = `⏳ Sync BMS v2 (old-CM) cho ${regCode}…`;
           try {
             const resp = await api.generate('registration.approve-cm', { cmToken: oldCmToken, regCode });
@@ -2541,6 +2495,15 @@
           }
         }
       }
+    }
+
+    // Wrapper giữ tương thích form OnCallCX (đọc input approver của form oncall).
+    async function runOncallcxAutoApprove(opportunityId) {
+      return runSmAutoApprove(opportunityId, {
+        bgdEmail: toLoginEmail(bgdApproverOncallInput.value.trim()),
+        cmEmail: toLoginEmail(cmApproverOncallInput.value.trim()),
+        addLine: addLineOncallcx, svcLabel: 'OnCallCX',
+      });
     }
 
     const submitOncallcxButton = UI.h('button', {
@@ -2618,6 +2581,7 @@
           const packId    = chosenPack.id || packOther.id || 0;
           const packName  = chosenPack.name || '';
           const packPrice = packOther.unitPrice || packOther.price || 0;
+          const packIdentifier = packOther.packageIdentifier || packOther.identifier || '1';
 
           const insertLine = addLineOncallcx();
           const svcLabel = (meta?.label || 'OnCallCX').replace(' (SM)', '');
@@ -2627,8 +2591,6 @@
           const SM_INSERT_GEN = {
             'oncallcx': 'sm.oncallcx.insert-registration',
             'tongdai-oncall': 'sm.tongdai-oncall.insert-registration',
-            'cloudcx': 'sm.cloudcx.insert-registration',
-            'oncx': 'sm.oncx.insert-registration',
           };
           const genType = SM_INSERT_GEN[meta.value] || 'sm.tongdai.insert-registration';
           const resp = await api.generate(genType, {
@@ -2636,7 +2598,7 @@
             serviceType: svcType,
             opportunityId, registrationId, taxId, serviceId,
             saleName: saleInput.value.trim(),
-            packId, packName, packPrice,
+            packId, packName, packPrice, packIdentifier,
             qty: parseInt(qtyOncallInput.value, 10) || 1,
             months: parseInt(monthsOncallInput.value, 10) || 1,
             vat: parseInt(vatOncallInput.value, 10) || 10,
@@ -2761,6 +2723,274 @@
           field('CM ghi nhận', cmApproverOncallInput))),
       statusOncallcx);
     // ── end OnCallCX form ───────────────────────────────────────────────────────
+
+    // ══ SD generic form (Azure/Office365/Win365/Xinh Xinh/SDwan/AutoCall/HI GIO/Hosting) ══
+    // Dùng chung generator sm.sd.insert-registration; dataValue render động theo
+    // meta.sdDataFields (shape serviceInfor của từng loại, lấy từ init-data.serviceParams).
+    const sdQtyInput    = UI.h('input', { class: 'app-input', type: 'number', value: '1', min: '1' });
+    const sdMonthsInput = UI.h('input', { class: 'app-input', type: 'number', value: '1', min: '1' });
+    const sdVatInput    = UI.h('input', { class: 'app-input', type: 'number', value: '10', min: '0' });
+    const sdPackSelect  = UI.h('select', { class: 'app-select' });
+    const sdPackStatus  = UI.h('span', { class: 'hint' }, 'bấm "Tải gói" để lấy danh sách');
+    const sdDataFieldsBody = UI.h('div', { class: 'field-grid-3' });
+    let   sdPacks = [];
+    let   sdAvailableServices = []; // sản phẩm dịch vụ add-on (type=2)
+    let   sdSelectedServices  = []; // [{id, name, unitPrice, quantity, monthUse, value, packageDetail}]
+    const sdDataInputs = {};
+    // ── Sản phẩm dịch vụ (type=2 add-ons) ────────────────────────────────────
+    const sdServicesStatus = UI.h('span', { class: 'hint' }, 'bấm "Tải SP dịch vụ" để lấy danh sách');
+    const sdServicesBody   = UI.h('div', { style: 'margin-top: 6px;' });
+
+    function renderSdSelectedServices() {
+      sdServicesBody.innerHTML = '';
+      if (sdSelectedServices.length === 0) {
+        sdServicesBody.appendChild(UI.h('div', { class: 'hint' }, 'Chưa chọn sản phẩm nào'));
+        return;
+      }
+      sdSelectedServices.forEach((sv, idx) => {
+        const qtyInput = UI.h('input', { type: 'number', value: String(sv.quantity), min: '1', style: 'width: 50px; margin: 0 6px;' });
+        qtyInput.addEventListener('change', () => { sdSelectedServices[idx].quantity = parseInt(qtyInput.value, 10) || 1; });
+        const removeBtn = UI.h('button', { class: 'icon-btn', type: 'button', style: 'color: var(--red);' }, '✕');
+        removeBtn.addEventListener('click', () => { sdSelectedServices.splice(idx, 1); renderSdSelectedServices(); });
+        sdServicesBody.appendChild(UI.h('div', { style: 'display:flex; align-items:center; gap:4px; margin: 4px 0;' },
+          removeBtn,
+          UI.h('span', { class: 'hint', style: 'flex:1;' }, `${sv.name} — ${sv.unitPrice.toLocaleString()}đ`),
+          UI.h('span', { class: 'hint' }, 'SL:'), qtyInput
+        ));
+      });
+    }
+    renderSdSelectedServices();
+
+    const sdLoadServicesButton = UI.h('button', {
+      class: 'icon-btn', type: 'button',
+      onclick: async () => {
+        const meta = currentServiceMeta();
+        if (!meta) { sdServicesStatus.textContent = '✗ Chọn dịch vụ trước'; return; }
+        sdServicesStatus.textContent = '⏳ đang tải…';
+        const smEmail = currentSaleEmail();
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(smEmail);
+          const resp = await api.generate('sm.sd.get-services', {
+            smToken,
+            serviceType: parseInt(meta.serviceType, 10),
+            serviceGroup: parseInt(meta.serviceGroup, 10),
+          });
+          sdAvailableServices = resp.result.data.services || [];
+          sdServicesStatus.textContent = `✓ ${sdAvailableServices.length} sản phẩm`;
+          // Show picker
+          if (sdAvailableServices.length === 0) return;
+          const sel = UI.h('select', { class: 'app-select', style: 'margin-top: 6px; max-width: 400px;' });
+          sel.appendChild(UI.h('option', { value: '' }, '— chọn sản phẩm để thêm —'));
+          sdAvailableServices.forEach((sv, i) => {
+            sel.appendChild(UI.h('option', { value: String(i) }, `${sv.name} — ${sv.unitPrice.toLocaleString()}đ`));
+          });
+          const addBtn = UI.h('button', { class: 'icon-btn', type: 'button' }, '+ Thêm');
+          addBtn.addEventListener('click', () => {
+            const idx = parseInt(sel.value, 10);
+            if (isNaN(idx) || !sdAvailableServices[idx]) return;
+            const sv = sdAvailableServices[idx];
+            sdSelectedServices.push({ ...sv, quantity: sv.quantity || 1 });
+            renderSdSelectedServices();
+            sel.value = '';
+          });
+          sdServicesBody.appendChild(UI.h('div', { style: 'display:flex; gap:6px; margin-top: 8px; align-items:center;' }, sel, addBtn));
+        } catch (err) {
+          sdServicesStatus.textContent = '✗ Lỗi: ' + (err.message || err);
+        }
+      },
+    }, 'Tải SP dịch vụ');
+
+    const sdBillingName  = UI.h('input', { class: 'app-input', type: 'text', value: 'qc' });
+    const sdBillingEmail = UI.h('input', { class: 'app-input', type: 'text', placeholder: 'email thu cước' });
+    const sdBillingPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345844589' });
+    const sdTechName  = UI.h('input', { class: 'app-input', type: 'text', value: 'qc' });
+    const sdTechEmail = UI.h('input', { class: 'app-input', type: 'text', placeholder: 'email kỹ thuật' });
+    const sdTechPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345855458' });
+    const autoApproveSd = UI.h('input', { type: 'checkbox', checked: true });
+    const sdBgdApprover = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width:160px;display:inline-block;' });
+    const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
+    const statusSd = UI.h('div', { class: 'gen-status' });
+    function addLineSd() { const p = UI.h('p', { class: 'log-line' }); statusSd.appendChild(p); return p; }
+    const sdHint = UI.h('div', { class: 'hint', style: 'margin-bottom:8px;' }, '');
+
+    // Render lại các ô dataValue theo dịch vụ đang chọn
+    function renderSdDataFields() {
+      const meta = currentServiceMeta();
+      sdDataFieldsBody.innerHTML = '';
+      Object.keys(sdDataInputs).forEach((k) => delete sdDataInputs[k]);
+      const fields = (meta && meta.sdDataFields) || [];
+      sdHint.textContent = meta
+        ? `${meta.label} — ${meta.serviceGroupLabel} (serviceGroup ${meta.serviceGroup} / serviceType ${meta.serviceType}). Tra Mã cơ hội để tự điền RefCode/MST.`
+        : '';
+      if (!fields.length) {
+        sdDataFieldsBody.appendChild(UI.h('div', { class: 'hint' }, 'Dịch vụ này không có thông số kỹ thuật (serviceInfor rỗng).'));
+        return;
+      }
+      fields.forEach((f) => {
+        const input = UI.h('input', { class: 'app-input', type: 'text', value: f.value || '' });
+        sdDataInputs[f.key] = input;
+        const hintEl = f.hint ? UI.h('div', { class: 'hint', style: 'margin-top:2px; font-size:11px;' }, f.hint) : null;
+        sdDataFieldsBody.appendChild(UI.h('div', {},
+          field(f.label || f.key, input),
+          ...(hintEl ? [hintEl] : [])
+        ));
+      });
+    }
+
+    const sdLoadPacksButton = UI.h('button', {
+      class: 'btn-secondary', type: 'button',
+      onclick: async () => {
+        const meta = currentServiceMeta();
+        if (!meta) return;
+        sdPackStatus.textContent = '⏳ đang tải gói…';
+        try {
+          const saleEmail = currentSaleEmail();
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const resp = await api.generate('sm.service-packs', {
+            smToken, serviceType: parseInt(meta.serviceType, 10), serviceGroup: parseInt(meta.serviceGroup, 10) });
+          sdPacks = resp.result.data.packs || [];
+          sdPackSelect.innerHTML = '';
+          sdPackSelect.appendChild(UI.h('option', { value: '' }, '— chọn gói —'));
+          sdPacks.forEach((pk, i) => {
+            const price = (pk.other || {}).unitPrice || 0;
+            sdPackSelect.appendChild(UI.h('option', { value: String(i) }, `${pk.name} — ${price}đ/th`));
+          });
+          sdPackStatus.textContent = `✓ ${sdPacks.length} gói`;
+        } catch (err) {
+          sdPackStatus.textContent = '✗ ' + (err.message || err);
+        }
+      },
+    }, 'Tải gói');
+
+    const submitSdButton = UI.h('button', {
+      class: 'btn-generate', type: 'button',
+      onclick: async () => {
+        const meta = currentServiceMeta();
+        const opportunityId  = opportunityCodeInput.value.trim();
+        const registrationId = parseInt(registrationIdInput.value, 10) || 0;
+        const taxId = taxIdInput.value.trim();
+        const saleEmail = currentSaleEmail();
+        if (!opportunityId || !registrationId) {
+          addLineSd().textContent = '✗ Thiếu Mã cơ hội / RegistrationId — tra Mã cơ hội trước'; return;
+        }
+        const pkIdx = sdPackSelect.value;
+        if (pkIdx === '' || !sdPacks[pkIdx]) { addLineSd().textContent = '✗ Chưa chọn gói — bấm "Tải gói" rồi chọn 1 gói'; return; }
+        const chosenPack = sdPacks[pkIdx];
+        submitSdButton.disabled = true;
+        try {
+          const bl = addLineSd(); bl.textContent = `⏳ Lấy BMS token (${saleEmail})…`;
+          const { token: bmsToken } = await getCachedOrFreshToken(saleEmail);
+          bl.textContent = '✓ BMS token OK';
+          const sl = addLineSd(); sl.textContent = `⏳ Lấy SM token…`;
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          sl.textContent = '✓ SM token OK';
+
+          // serviceId: lấy từ registration nếu chưa có
+          const regData = await api.proxy('registration/' + registrationId, bmsToken).catch(() => null);
+          const serviceId = regData && (regData.data || regData).serviceId;
+
+          const po = chosenPack.other || {};
+          const packIdentifierSd = po.packageIdentifier || po.identifier || '1';
+          const dataValue = {};
+          Object.keys(sdDataInputs).forEach((k) => { dataValue[k] = sdDataInputs[k].value; });
+
+          const SD_INSERT_GEN = {
+            'sm-azure':        'sm.azure.insert-registration',
+            'sm-office365':    'sm.office365.insert-registration',
+            'sm-window365':    'sm.windows365.insert-registration',
+            'sm-xinhxinh':     'sm.xinhxinh.insert-registration',
+            'sm-sdwan':        'sm.sdwan.insert-registration',
+            'sm-autocall':     'sm.autocall.insert-registration',
+            'sm-higiocloud':   'sm.higio.insert-registration',
+            'sm-hosting-email':'sm.hosting.insert-registration',
+          };
+          const sdGenType = SD_INSERT_GEN[meta.value] || 'sm.sd.insert-registration';
+          const il = addLineSd();
+          il.textContent = `⏳ Tạo YCTHD ${meta.label} cho ${opportunityId} (reg=${registrationId})…`;
+          const resp = await api.generate(sdGenType, {
+            bmsToken, smToken,
+            opportunityId, registrationId,
+            taxId: taxId || '',
+            serviceId: serviceId || 0,
+            serviceGroup: parseInt(meta.serviceGroup, 10),
+            serviceType: parseInt(meta.serviceType, 10),
+            saleName: saleInput.value.trim(),
+            packId: chosenPack.id, packName: chosenPack.name || '', packIdentifier: packIdentifierSd,
+            packPrice: po.unitPrice || 0,
+            qty: parseInt(sdQtyInput.value, 10) || 1,
+            months: parseInt(sdMonthsInput.value, 10) || po.monthUse || 1,
+            vat: parseInt(sdVatInput.value, 10) || 10,
+            isAddOn: po.isAddOn || 0,
+            licenseSize: po.licenseSize || 0,
+            isLadderPrice: po.isLadderPrice || 0,
+            prepaidMonth: po.prepaidMonth || 0,
+            serviceInforJson: JSON.stringify(dataValue),
+            ...dataValue,
+            productServicesJson: sdSelectedServices.length > 0 ? JSON.stringify(sdSelectedServices) : '',
+            billingEmail: sdBillingEmail.value.trim() || saleEmail,
+            billingName: sdBillingName.value.trim() || 'qc',
+            billingPhone: sdBillingPhone.value.trim(),
+            techEmail: sdTechEmail.value.trim() || saleEmail,
+            techName: sdTechName.value.trim() || 'qc',
+            techPhone: sdTechPhone.value.trim(),
+            feeContract: 0, monthlyFeeContract: (po.unitPrice || 0),
+            dateContractMonth: parseInt(sdMonthsInput.value, 10) || 1,
+            limitCreditDay: 30,
+          });
+          const d = resp.result.data;
+          const smOk = String(d.smResult || '').includes('"success":true');
+          il.textContent = `${smOk ? '✓' : '⚠'} YCTHD ${meta.label} — SM ${smOk ? 'OK' : 'lỗi'} · ${d.status}`;
+          addLineSd().textContent = `ℹ smResult: ${String(d.smResult).substring(0, 180)}`;
+          UI.toast(smOk ? 'success' : 'error', `YCTHD ${meta.label}: SM ${smOk ? 'OK' : 'lỗi'}`);
+          if (smOk && autoApproveSd.checked) {
+            await runSmAutoApprove(opportunityId, {
+              bgdEmail: toLoginEmail(sdBgdApprover.value.trim()),
+              cmEmail: toLoginEmail(sdCmApprover.value.trim()),
+              addLine: addLineSd, svcLabel: meta.label,
+            });
+          }
+        } catch (err) {
+          const l = addLineSd(); l.textContent = '✗ Lỗi: ' + (err.message || err); l.classList.add('is-error');
+          UI.toast('error', 'YCTHD lỗi: ' + (err.message || err));
+        } finally {
+          submitSdButton.disabled = false;
+        }
+      },
+    }, 'Tạo YCTHD');
+
+    const formSdBody = UI.h('div', { class: 'gen-body' },
+      sdHint,
+      UI.h('label', { class: 'd-block' },
+        UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Gói dịch vụ'), sdPackStatus),
+        UI.h('div', { style: 'margin:6px 0;' }, sdLoadPacksButton),
+        sdPackSelect),
+      UI.h('div', { class: 'field-grid-3' },
+        field('Số lượng gói', sdQtyInput),
+        field('Số tháng sử dụng', sdMonthsInput),
+        field('VAT (%)', sdVatInput)),
+      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Thông số dịch vụ (serviceInfor)'),
+        sdDataFieldsBody),
+      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Sản phẩm dịch vụ (add-on)'),
+        UI.h('div', { style: 'margin-bottom: 6px;' }, sdLoadServicesButton, ' ', sdServicesStatus),
+        sdServicesBody),
+      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ thu cước'),
+        UI.h('div', { class: 'field-grid-3' },
+          field('Tên', sdBillingName), field('SĐT', sdBillingPhone), field('Email', sdBillingEmail))),
+      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
+        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ kỹ thuật'),
+        UI.h('div', { class: 'field-grid-3' },
+          field('Tên', sdTechName), field('SĐT', sdTechPhone), field('Email', sdTechEmail))),
+      UI.h('label', { class: 'd-block', style: 'margin-top: 10px;' },
+        UI.h('div', { class: 'hint', style: 'margin-bottom: 6px;' },
+          autoApproveSd, ' Tự động BGĐ duyệt + DEM/CM ghi nhận sau khi tạo (hành động thật, mặc định tắt)'),
+        UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
+          field('BGĐ duyệt', sdBgdApprover),
+          field('DEM/CM ghi nhận', sdCmApprover))),
+      statusSd);
+    // ── end SD generic form ──────────────────────────────────────────────────────
 
     const submitButton = UI.h('button', {
       class: 'btn-generate',
@@ -2977,34 +3207,54 @@
           const step2Line = addLine();
           step2Line.textContent = `⏳ [3/3] Đang gọi InsertRegistration (Bước 3 "Tạo") cho ${refCode}…`;
           try {
-            const resp = await api.generate('ivoice.insert-registration', {
-              cookieHeader: bmsCookieHeader, bearerToken,
-              opportunityCode, registrationId, customerId,
-              serviceGroup: meta.serviceGroup,
-              serviceType: meta.serviceType,
-              typeContract: meta.typeDocContract,
-              typeContractCategory: typeContractCategoryInput.value.trim(),
-              location: locationSelect.value,
-              paymentMethod: paymentMethodInput.value.trim(),
-              limitCreditDay: limitCreditDayInput.value.trim(),
-              feeContract: feeContractInput.value.trim(),
-              monthlyFeeContract: monthlyFeeContractInput.value.trim(),
-              dateContractMonth: dateContractMonthInput.value.trim(),
-              contractValue: contractValueInput.value.trim(),
-              notes: notesInput.value.trim(),
-              description: descriptionInput.value.trim(),
-              listMemberJson, listBillingContactJson, techRegistrationsJson, listDeploymentJson,
-            });
-            const response = resp.result.data.response;
-            if (looksLikeFailureResponse(response)) {
-              step2Line.textContent = `✗ [3/3] InsertRegistration THẤT BẠI (server trả lỗi nghiệp vụ) — ${responseFailureMessage(response)} — response: ${JSON.stringify(response)}`;
-              step2Line.classList.add('is-error');
-              UI.toast('error', 'InsertRegistration thất bại: ' + responseFailureMessage(response));
-            } else {
-              step2Line.textContent = `✓ [3/3] InsertRegistration xong — response: ${JSON.stringify(response)}`;
+            // phone dùng BMS v2 endpoint (POST /registration/{id}) để tránh CM_VALIDATION_FAILED khi BGĐ duyệt.
+            // Các dịch vụ khác (1900...) vẫn dùng legacy form endpoint.
+            const useV2 = meta.value === 'phone';
+            const resp = useV2
+              ? await api.generate('ivoice.insert-registration-v2', {
+                  bearerToken,
+                  opportunityCode, registrationId,
+                  serviceType: Number(meta.serviceType),
+                  location: Number(locationSelect.value),
+                  paymentMethod: Number(paymentMethodInput.value.trim()),
+                  limitCreditDay: Number(limitCreditDayInput.value.trim()),
+                  feeContract: Number(feeContractInput.value.trim()),
+                  monthlyFeeContract: Number(monthlyFeeContractInput.value.trim()),
+                  dateContractMonth: Number(dateContractMonthInput.value.trim()),
+                  listMemberJson, listBillingContactJson, techRegistrationsJson, listDeploymentJson,
+                })
+              : await api.generate('ivoice.insert-registration', {
+                  cookieHeader: bmsCookieHeader, bearerToken,
+                  opportunityCode, registrationId, customerId,
+                  serviceGroup: meta.serviceGroup,
+                  serviceType: meta.serviceType,
+                  typeContract: meta.typeDocContract,
+                  typeContractCategory: typeContractCategoryInput.value.trim(),
+                  location: locationSelect.value,
+                  paymentMethod: paymentMethodInput.value.trim(),
+                  limitCreditDay: limitCreditDayInput.value.trim(),
+                  feeContract: feeContractInput.value.trim(),
+                  monthlyFeeContract: monthlyFeeContractInput.value.trim(),
+                  dateContractMonth: dateContractMonthInput.value.trim(),
+                  contractValue: contractValueInput.value.trim(),
+                  notes: notesInput.value.trim(),
+                  description: descriptionInput.value.trim(),
+                  listMemberJson, listBillingContactJson, techRegistrationsJson, listDeploymentJson,
+                });
+            if (useV2) {
+              step2Line.textContent = `✓ [3/3] InsertRegistration xong (BMS v2) — ${resp.result.data.status}`;
               UI.toast('success', `Tạo HĐ/PL ✓ — ${refCode}`);
-              if (autoApproveCheckbox.checked) {
-                await runAutoApprove(opportunityCode);
+              if (autoApproveCheckbox.checked) await runAutoApprove(opportunityCode);
+            } else {
+              const response = resp.result.data.response;
+              if (looksLikeFailureResponse(response)) {
+                step2Line.textContent = `✗ [3/3] InsertRegistration THẤT BẠI (server trả lỗi nghiệp vụ) — ${responseFailureMessage(response)} — response: ${JSON.stringify(response)}`;
+                step2Line.classList.add('is-error');
+                UI.toast('error', 'InsertRegistration thất bại: ' + responseFailureMessage(response));
+              } else {
+                step2Line.textContent = `✓ [3/3] InsertRegistration xong — response: ${JSON.stringify(response)}`;
+                UI.toast('success', `Tạo HĐ/PL ✓ — ${refCode}`);
+                if (autoApproveCheckbox.checked) await runAutoApprove(opportunityCode);
               }
             }
           } catch (err) {
@@ -3041,11 +3291,15 @@
         cskhDeploySlot.appendChild(sharedDeploySection);
         body.appendChild(formCskhBody);
         footer.appendChild(submitCskhButton);
-      } else if (meta.value === 'oncallcx' || meta.value === 'tongdai-oncall'
-                 || meta.value === 'cloudcx' || meta.value === 'oncx') {
+      } else if (meta.value === 'oncallcx' || meta.value === 'tongdai-oncall') {
         submitOncallcxButton.textContent = `Tạo YCHD ${meta.label.replace(' (SM)', '')}`;
         body.appendChild(formOncallcxBody);
         footer.appendChild(submitOncallcxButton);
+      } else if (meta.sdGeneric) {
+        submitSdButton.textContent = `Tạo YCTHD ${meta.label}`;
+        renderSdDataFields();
+        body.appendChild(formSdBody);
+        footer.appendChild(submitSdButton);
       } else {
         phoneContractSlot.appendChild(sharedContractSection);
         phoneDeploySlot.appendChild(sharedDeploySection);
