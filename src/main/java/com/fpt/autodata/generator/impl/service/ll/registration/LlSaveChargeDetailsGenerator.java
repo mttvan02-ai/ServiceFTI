@@ -1,5 +1,6 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.registration;
 
+import com.fpt.autodata.generator.impl.service.ll.shared.LlSmApiSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fpt.autodata.generator.GenerationResult;

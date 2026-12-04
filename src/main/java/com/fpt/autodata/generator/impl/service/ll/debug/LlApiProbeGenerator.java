@@ -1,4 +1,4 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.debug;
 
 import com.fpt.autodata.config.AutodataProperties;
 import com.fpt.autodata.generator.GenerationResult;

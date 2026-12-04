@@ -1,4 +1,4 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.contract;
 
 import com.fpt.autodata.generator.GenerationResult;
 import com.fpt.autodata.generator.Generator;
