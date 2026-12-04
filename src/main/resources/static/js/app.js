@@ -719,7 +719,7 @@
     // confirmed live 2026-12-01 /sm/v2/sd/deploys) + OnCallCX + Tổng đài OnCall.
     const SM_SERVICE_VALUES = ['oncallcx', 'tongdai-oncall',
       'sm-autocall', 'sm-azure', 'sm-higiocloud', 'sm-hosting-email', 'sm-office365',
-      'sm-onmeeting', 'sm-sdwan', 'sm-window365', 'sm-xinhxinh'];
+      'sm-sdwan', 'sm-window365'];
     const field = (labelText, input, hint) => UI.h('label', { class: 'd-block' },
       UI.h('div', { class: 'field-label' },
         UI.h('span', { class: 'lbl' }, labelText),
@@ -802,10 +802,6 @@
         serviceGroup: '2000', serviceGroupLabel: 'Cloud partner', serviceType: '2003',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [ { key: 'customerID', label: 'Customer ID', value: 'QC001' } ] },
-      { value: 'sm-xinhxinh', label: 'Xinh Xinh', supported: true, sdGeneric: true,
-        serviceGroup: '5000', serviceGroupLabel: 'Dịch vụ phần mềm (SaaS)', serviceType: '5003',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
-        sdDataFields: [] },
       { value: 'sm-sdwan', label: 'SDwan', supported: true, sdGeneric: true,
         serviceGroup: '9000', serviceGroupLabel: 'Thiết bị', serviceType: '9005',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
@@ -834,9 +830,6 @@
           { key: 'serverType', label: 'Loại server * (1=Windows, 2=Linux)', value: '2' },
           { key: 'programLanguage', label: 'Ngôn ngữ lập trình', value: '' },
           { key: 'dataBaseName', label: 'Cơ sở dữ liệu', value: '' } ] },
-      { value: 'sm-onmeeting', label: 'OnMeeting', supported: false,
-        serviceGroup: '10000', serviceGroupLabel: 'Hội nghị truyền hình', serviceType: '10002',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
     ];
 
     const saleInput = UI.h('input', { class: 'app-input', type: 'text', value: 'thitlh', placeholder: 'vd: thitlh' });
@@ -2898,7 +2891,6 @@
             'sm-azure':        'sm.azure.insert-registration',
             'sm-office365':    'sm.office365.insert-registration',
             'sm-window365':    'sm.windows365.insert-registration',
-            'sm-xinhxinh':     'sm.xinhxinh.insert-registration',
             'sm-sdwan':        'sm.sdwan.insert-registration',
             'sm-autocall':     'sm.autocall.insert-registration',
             'sm-higiocloud':   'sm.higio.insert-registration',
