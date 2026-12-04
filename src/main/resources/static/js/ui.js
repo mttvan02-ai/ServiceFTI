@@ -520,6 +520,7 @@
     const rawInput = servicesWrap.querySelector('input');
     if (!rawInput) return;
 
+    const MAX_SERVICES = 10; // BMS: 1 cơ hội tối đa 10 dịch vụ (OPPORTUNITY.SERVICES nếu vượt).
     let catalog = null; // { groups: [...] }
     let picked = [];    // [{groupId, groupLabel, typeId, typeLabel}]
 
@@ -528,19 +529,27 @@
       rawInput.dispatchEvent(new Event('input', { bubbles: true }));
     }
 
+    function updateAddBtnState() {
+      addBtn.disabled = !typeSelect.value || picked.length >= MAX_SERVICES;
+    }
+
     function renderChips() {
       chipsHost.innerHTML = '';
       if (picked.length === 0) {
         chipsHost.appendChild(h('span', { class: 'no-params' }, 'Chưa chọn dịch vụ nào — chọn Nhóm rồi Loại ở trên, bấm "+ Thêm dịch vụ".'));
-        return;
+      } else {
+        picked.forEach((p, i) => {
+          const chip = h('span', { class: 'chip on' },
+            `${p.groupLabel} → ${p.typeLabel} `,
+            h('span', { style: 'cursor:pointer;opacity:.7;', onclick: () => { picked.splice(i, 1); renderChips(); syncRawInput(); } }, '✕')
+          );
+          chipsHost.appendChild(chip);
+        });
       }
-      picked.forEach((p, i) => {
-        const chip = h('span', { class: 'chip on' },
-          `${p.groupLabel} → ${p.typeLabel} `,
-          h('span', { style: 'cursor:pointer;opacity:.7;', onclick: () => { picked.splice(i, 1); renderChips(); syncRawInput(); } }, '✕')
-        );
-        chipsHost.appendChild(chip);
-      });
+      statusEl.textContent = picked.length >= MAX_SERVICES
+        ? `Đã đủ ${MAX_SERVICES}/${MAX_SERVICES} dịch vụ — BMS không cho 1 cơ hội vượt quá ${MAX_SERVICES} dịch vụ.`
+        : (catalog ? `Đã tải ${catalog.groups.length} nhóm dịch vụ ✓` : '');
+      updateAddBtnState();
     }
 
     const groupSelect = h('select', { class: 'app-select' },
@@ -565,9 +574,10 @@
       typeSelect.disabled = false;
       addBtn.disabled = true;
     });
-    typeSelect.addEventListener('change', () => { addBtn.disabled = !typeSelect.value; });
+    typeSelect.addEventListener('change', updateAddBtnState);
 
     addBtn.addEventListener('click', () => {
+      if (picked.length >= MAX_SERVICES) return;
       const g = catalog.groups.find(x => String(x.id) === groupSelect.value);
       const t = g && (g.types || []).find(x => String(x.id) === typeSelect.value);
       if (!g || !t) return;

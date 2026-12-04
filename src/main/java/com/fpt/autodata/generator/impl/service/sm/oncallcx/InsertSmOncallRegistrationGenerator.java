@@ -99,6 +99,14 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
                 ParamSpec.text("emailCrmCx").label("Email user CRM/CX").required()
                         .hint("đã validate qua sm.oncall-validate-email"),
                 ParamSpec.text("modemInfo").label("Thông tin modem (site KHG)").defaultValue("KH-stg"),
+                ParamSpec.text("emailServer").label("Thông tin email server").defaultValue("")
+                        .hint("vd mail.oncall59800.khg-stg.vn — auto-fill từ UI"),
+                ParamSpec.text("domain").label("Domain").defaultValue("")
+                        .hint("vd oncall59800.khg-stg.vn"),
+                ParamSpec.text("crmDomain").label("CRM domain").defaultValue("")
+                        .hint("vd crm.oncall59800.khg-stg.vn"),
+                ParamSpec.text("domainType").label("Loại domain").defaultValue("FTI domain")
+                        .hint("FTI domain hoặc KHG domain"),
                 ParamSpec.text("ivoiceContract").label("Số HĐ Voice đính kèm").required()
                         .hint("vd SGV018050 — HĐ iVoice còn đầu số của KH"),
                 ParamSpec.text("ivoicePhoneNumber").label("Đầu số iVoice đính kèm").required()
@@ -143,6 +151,7 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName  = Params.requireString(p, "packName");
+        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice = Params.optInt(p, "packPrice", 0);
         int    qty       = (int) Params.optInt(p, "qty", 1);
         int    months    = (int) Params.optInt(p, "months", 1);
@@ -205,7 +214,7 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
         smRegistration.put("createUser", saleUsername);
         smRegistration.put("requestType", 1);
 
-        // serviceInfor: thông số kỹ thuật OnCallCX (email CRM, modem, v.v.)
+        // serviceInfor: ĐÚNG 8 key họ oncall — SM reject nếu thêm key lạ (confirmed)
         ObjectNode dataValue = MAPPER.createObjectNode();
         dataValue.put("configDate", "");
         dataValue.put("userName", emailCrmCx);
@@ -242,7 +251,7 @@ public class InsertSmOncallRegistrationGenerator implements Generator {
         dataDetailInner.put("serviceType", SERVICE_TYPE);
         dataDetailInner.put("unitPrice", (long) packPrice);
         dataDetailInner.put("quantity", qty);
-        dataDetailInner.put("packageIdentifier", "1");
+        dataDetailInner.put("packageIdentifier", packIdentifier);
         dataDetailInner.putNull("description");
         dataDetailInner.putNull("note");
         dataDetailInner.put("provinceId", locationId);

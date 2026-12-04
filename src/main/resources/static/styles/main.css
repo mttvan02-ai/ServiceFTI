@@ -319,6 +319,7 @@ code, pre, .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
 }
 .icon-btn:hover { color: var(--lime-400); border-color: var(--lime-500); }
 .icon-btn.danger:hover { color: var(--coral-400); border-color: var(--coral-400); }
+.icon-btn:disabled { opacity: .4; cursor: not-allowed; pointer-events: none; }
 
 .gen-result pre {
   margin: 0; padding: 12px; max-height: 280px; overflow: auto;
@@ -521,3 +522,6 @@ code, pre, .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
 /* LL Cloud connect — khối CSP */
 .ll-csp { border-top: 1px dashed var(--ink-700); margin-top: 12px; padding-top: 4px; }
 .ll-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; margin: 4px 0 10px; cursor: pointer; }
+/* LL Bước 3 — danh sách Mã khảo sát tick chọn */
+.ll-codes-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; margin-bottom: 10px; }
+.ll-codes-list .ll-check { margin: 2px 0; }

@@ -98,18 +98,40 @@ public class ApproveRegistrationGenerator implements Generator {
         for (JsonNode svc : services) {
             int registrationId = svc.path("registrationId").asInt(0);
             if (registrationId == 0) continue; // service without a registration yet — nothing to approve
-            int currentStatus = svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()
-                    ? PENDING : svc.path("bgdApprovalStatus").asInt(PENDING);
+            // bgdApprovalStatus null/missing = cơ hội mới chỉ CẤP registrationId cho service
+            // nhưng CHƯA tạo YCHD (hay gặp ở cơ hội nhiều dịch vụ, chỉ tạo YCHD 1 cái).
+            // KHÔNG được coi null = PENDING rồi gọi duyệt — bản ghi rỗng sẽ trả
+            // "Bản ghi đăng ký không ở trạng thái chờ phê duyệt" (HTTP 400) và làm hỏng cả luồng.
+            if (svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()) {
+                trace(log, "registrationId " + registrationId + " chưa tạo YCHD (bgdApprovalStatus null) — bỏ qua");
+                continue;
+            }
+            int currentStatus = svc.path("bgdApprovalStatus").asInt(PENDING);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("registrationId", registrationId);
             if (currentStatus == APPROVED) {
                 trace(log, "registrationId " + registrationId + " already approved, skipping");
                 row.put("skipped", true);
                 row.put("status", "already approved");
+            } else if (currentStatus == PENDING) {
+                try {
+                    approveOne(client, baseUrl, bearerToken, registrationId, reason, log);
+                    row.put("skipped", false);
+                    row.put("status", "approved");
+                } catch (GeneratorException e) {
+                    // Idempotent: nếu bản ghi vừa bị duyệt ở nơi khác (race) → coi như đã duyệt, không abort.
+                    String msg = e.getMessage() != null ? e.getMessage() : "";
+                    if (msg.contains("không ở trạng thái chờ phê duyệt")) {
+                        trace(log, "registrationId " + registrationId + " không còn ở trạng thái chờ duyệt (đã duyệt?) — bỏ qua");
+                        row.put("skipped", true);
+                        row.put("status", "already approved (race)");
+                    } else {
+                        throw e;
+                    }
+                }
             } else {
-                approveOne(client, baseUrl, bearerToken, registrationId, reason, log);
-                row.put("skipped", false);
-                row.put("status", "approved");
+                trace(log, "registrationId " + registrationId + " trạng thái bgd=" + currentStatus + " — bỏ qua");
+                continue;
             }
             results.add(row);
         }

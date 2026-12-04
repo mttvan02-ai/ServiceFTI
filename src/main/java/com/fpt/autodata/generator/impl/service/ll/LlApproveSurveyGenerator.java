@@ -6,9 +6,13 @@ import com.fpt.autodata.generator.Generator;
 import com.fpt.autodata.generator.GeneratorException;
 import com.fpt.autodata.generator.ParamSpec;
 import com.fpt.autodata.generator.Params;
+import com.fpt.autodata.generator.impl.auth.GetSmTokenApiGenerator;
+import com.fpt.autodata.generator.impl.auth.GetTokenApiGenerator;
 import org.springframework.stereotype.Component;
 
 import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -31,16 +35,90 @@ import java.util.Map;
  *   <li>{@code PUT surveys/{id}/final-status} {finalStatusCode:"204", ftiTechFollow}.</li>
  * </ol>
  * Bước nào phiếu đã có (subscriptionId/accessId/coreId, portInterfaceCode, finalStatusCode=204) thì bỏ qua.
+ *
+ * <p>Thuê bao TIN/PNC (subscriptionCode 602/603, BR04-06): đi qua endpoint riêng thay vì
+ * {@code subscription} thường — {@code POST surveys/{id}/subscription/ptracking}
+ * {subscriptionCode, surveyAppointmentDate} — "gửi yêu cầu khảo sát thuê bao" sang hệ thống
+ * Partner Tracking System (ptracking-stag.fpt.net), bắt request thật 2026-12-01. Yêu cầu token
+ * của tài khoản Kỹ thuật/duyệt (vd chuyennt5) — tài khoản Sale bị 403 AUTH_403. Access/Core vẫn
+ * chạy bình thường (không bị ẩn như ISP Khác), nhưng Kết quả khảo sát cuối cùng do PTS trả về,
+ * tool KHÔNG tự chốt "Thành công" được — dừng lại sau khi đã gửi yêu cầu.</p>
  */
 @Component
 public class LlApproveSurveyGenerator implements Generator {
 
     static final String SUCCESS = "204";
+    static final String FAIL = "205";
     private static final DateTimeFormatter DT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+    private static final DateTimeFormatter PTS_DATE = DateTimeFormatter.ofPattern("MM/dd/yyyy");
+
+    // Chốt 2026-12-03: ISP Khác (604) walkthrough thật của user trên BMS thật — 2 tài khoản vai
+    // trò khác nhau, KHÔNG dùng chung accToken của param "smToken" (vốn mặc định linhntm50, tài
+    // khoản role "FTI-TEC STAFF" hẹp — chỉ đủ quyền chốt Kết quả cuối cùng, không đủ quyền tạo/sửa
+    // Thuê bao+Đối tác): chuyennt5 (role admin rộng, hardcode — cùng quy ước HuyenNHK/vanmtt3 của
+    // PTS) tạo Thuê bao + thêm Đối tác, sau đó token "smToken" gốc (NV duyệt) mới chốt final-status.
+    private static final String ISP_KHAC_TECH_USERNAME = "chuyennt5@fpt.com";
+    private static final String ISP_KHAC_TECH_PASSWORD = "ISC22QC";
+    /** "Tình trạng khảo sát" của ĐỐI TÁC (field riêng, không phải finalStatusCode 202-205 của survey). */
+    private static final String PARTNER_STATUS_SUCCESS = "5802";
+    /** Hình thức thuê đối tác (hirePartnerCode, set ở Bước 2 khi tạo địa chỉ OFFNET) yêu cầu "Tập
+     *  điểm" lúc nhập thông tin kỹ thuật ở Bước 3 — reverse-engineer từ source JS thật (hằng số
+     *  {@code Oe=[3504,3508]} trong chunk surveyMonitoring). Hình thức khác thì ẩn/bỏ qua field này. */
+    private static final java.util.Set<String> HIRE_PARTNER_NEEDS_GROUP_POINT = java.util.Set.of("3504", "3508");
 
     private final LlSmApiSupport api;
+    private final PtsApiSupport pts;
+    private final GetTokenApiGenerator getTokenApi;
+    private final GetSmTokenApiGenerator getSmTokenApi;
+    private String ispKhacTechTokenCache; // cache trong 1 lần generate() — tránh login lại mỗi survey.
 
-    public LlApproveSurveyGenerator(LlSmApiSupport api) { this.api = api; }
+    public LlApproveSurveyGenerator(LlSmApiSupport api, PtsApiSupport pts,
+                                     GetTokenApiGenerator getTokenApi, GetSmTokenApiGenerator getSmTokenApi) {
+        this.api = api;
+        this.pts = pts;
+        this.getTokenApi = getTokenApi;
+        this.getSmTokenApi = getSmTokenApi;
+    }
+
+    /** Đăng nhập chuyennt5 (role Kỹ thuật, hardcode) để tạo Thuê bao + Đối tác ISP Khác — cache trong
+     *  phạm vi 1 lần generate() vì login tốn vài giây và có thể lặp qua nhiều khảo sát. */
+    private String loginAsIspKhacTech() {
+        if (ispKhacTechTokenCache != null) return ispKhacTechTokenCache;
+        Map<String, Object> cred = Map.of("username", ISP_KHAC_TECH_USERNAME, "password", ISP_KHAC_TECH_PASSWORD);
+        // Backend giữ 1 phiên TGT duy nhất; đăng nhập chồng nhau (tra cứu cơ hội, Bước 3...) hoặc lần đầu sau khi
+        // khởi động có thể trả "Không lấy được CAS ticket" → thử lại tối đa 4 lần (seed lại TGT mỗi lần).
+        RuntimeException last = null;
+        for (int attempt = 1; attempt <= 4; attempt++) {
+            try {
+                getTokenApi.generate(cred); // seed TGT cache (BMS login) — SM token cần TGT này.
+                GenerationResult sm = getSmTokenApi.generate(cred);
+                Object tok = sm.getData().get("accessToken");
+                if (tok == null) throw new GeneratorException("Không lấy được SM token cho " + ISP_KHAC_TECH_USERNAME + " (ISP Khác).");
+                ispKhacTechTokenCache = tok.toString();
+                return ispKhacTechTokenCache;
+            } catch (RuntimeException e) {
+                last = e;
+                try { Thread.sleep(4000L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        throw last != null ? last : new GeneratorException("Không đăng nhập được " + ISP_KHAC_TECH_USERNAME);
+    }
+
+    /** "Thông tin đối tác" — partnerId do UI chọn, CHO PHÉP NHIỀU (cách nhau dấu phẩy, vd "12,15"); nếu không truyền thì
+     *  tự tra {@code lookups/survey-partners} và lấy đối tác đầu tiên làm mặc định. */
+    private List<Long> resolvePartnerIds(Map<String, Object> p, String token) {
+        String given = Params.optString(p, "partnerId", "");
+        List<Long> ids = new java.util.ArrayList<>();
+        for (String s : given.split(",")) {
+            s = s.trim();
+            if (s.isEmpty()) continue;
+            try { long v = Long.parseLong(s); if (!ids.contains(v)) ids.add(v); } catch (NumberFormatException ignored) { /* bỏ qua */ }
+        }
+        if (!ids.isEmpty()) return ids;
+        JsonNode list = mustOk(api.call("GET", "lookups/survey-partners?search=&pageSize=1", token, null), "lookups/survey-partners").path("data");
+        if (!list.isArray() || list.isEmpty()) throw new GeneratorException("Không có Đối tác nào trong lookups/survey-partners để mặc định chọn.");
+        return List.of(list.get(0).path("id").asLong());
+    }
 
     @Override public String type()        { return "ll.approve-survey"; }
     @Override public String displayName() { return "LL · Duyệt phiếu khảo sát (bước 3)"; }
@@ -61,11 +139,16 @@ public class LlApproveSurveyGenerator implements Generator {
             ParamSpec.text("cableTypeRefId").label("Loại cáp (id)").defaultValue("62"),
             ParamSpec.text("cableTypeInternationalCode").label("Loại cáp quốc tế (địa chỉ Quốc tế)"),
             ParamSpec.text("subscriptionCode").label("Đơn vị KS thuê bao").defaultValue("611"),
+            ParamSpec.text("technicalName").label("Tên kỹ thuật (bắt buộc khi Đơn vị KS thuê bao = ISP Khác)").defaultValue("Nguyen Van Ky Thuat"),
+            ParamSpec.text("technicalPhoneNumber").label("Số điện thoại kỹ thuật (bắt buộc khi ISP Khác)").defaultValue("0900000000"),
+            ParamSpec.text("partnerId").label("Đối tác (OFFNET) — id, nhiều đối tác cách nhau dấu phẩy; để trống thì tự lấy đối tác đầu tiên"),
+            ParamSpec.text("groupPoint").label("Tập điểm (chỉ áp dụng khi Hình thức đối tác là 3504/3508)").defaultValue("TD-AUTO-TEST"),
             ParamSpec.text("accessCode").label("Đơn vị KS Access").defaultValue("607"),
             ParamSpec.text("ring").label("Ring").defaultValue("Cacti"),
             ParamSpec.text("switchOlt").label("Switch/OLT").defaultValue("1"),
             ParamSpec.text("portInfo").label("Port").defaultValue("1000"),
-            ParamSpec.text("stopAfter").label("Dừng sau bước (service-info | supervision) — trống = chạy hết")
+            ParamSpec.text("stopAfter").label("Dừng sau bước (service-info | supervision | fail) — trống = chạy hết, fail = chốt Không thành công"),
+            ParamSpec.text("failReasonCode").label("Mã nguyên nhân Không thành công (khi Chạy tới = fail)").defaultValue("902")
         );
     }
 
@@ -76,6 +159,7 @@ public class LlApproveSurveyGenerator implements Generator {
         String code = Params.requireString(p, "surveyCode").trim().toUpperCase();
         String follow = Params.requireString(p, "ftiTechFollow").trim();
         List<String> log = new ArrayList<>();
+        ispKhacTechTokenCache = null; // token chuyennt5 chỉ cache trong 1 lần generate() (tránh dùng token hết hạn của lần trước)
 
         List<Integer> ids = resolveSurveyIds(code, token, log);
         if (ids.isEmpty()) throw new GeneratorException("Không tìm thấy khảo sát nào cho " + code);
@@ -83,7 +167,10 @@ public class LlApproveSurveyGenerator implements Generator {
         byte[] img = loadDummyPng();
         String today = LocalDate.now().toString();
         List<Map<String, Object>> results = new ArrayList<>();
-        for (int id : ids) {
+        List<Integer> work = new ArrayList<>(ids);
+        java.util.Set<Integer> retried = new java.util.HashSet<>();
+        for (int wi = 0; wi < work.size(); wi++) {
+            int id = work.get(wi);
             Map<String, Object> r = new LinkedHashMap<>();
             r.put("surveyId", id);
             try {
@@ -97,6 +184,13 @@ public class LlApproveSurveyGenerator implements Generator {
                     results.add(r);
                     continue;
                 }
+                String subCode = opt(p, "subscriptionCode", "611");
+                boolean partnerSub = "602".equals(subCode) || "603".equals(subCode); // TIN / PNC — khảo sát thuê bao do Partner Tracking System xử lý
+                // ISP Khác (604, OFFNET): xác nhận live 2026-12-03 từ phiếu thật (vd HCMDK004569-0003,
+                // id 43927) — accessCode/coreCode/accessId/coreId/accessStatusCode/coreStatusCode đều
+                // null/0, isPartnerOffnet=1. BMS KHÔNG tạo Access/Core cho loại này — chỉ Thuê bao rồi
+                // chốt thẳng Kết quả cuối cùng.
+                boolean skipAccessCore = "604".equals(subCode);
                 // 1. Thông tin dịch vụ
                 if (addr.path("portInterfaceCode").asText("").isBlank()) {
                     Map<String, Object> si = new LinkedHashMap<>();
@@ -111,21 +205,96 @@ public class LlApproveSurveyGenerator implements Generator {
                     log.add(id + ": service-info OK");
                 }
                 String stopAfter = Params.optString(p, "stopAfter", "");
+                boolean fail = "fail".equals(stopAfter);
                 if ("service-info".equals(stopAfter)) { r.put("status", "Dừng sau Thông tin dịch vụ"); results.add(r); continue; }
-                // 2a. Thuê bao
-                if (sv.path("subscriptionId").asLong(0) <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
+                // 2a. Thuê bao — TIN/PNC đi qua endpoint riêng "gửi yêu cầu sang Partner Tracking
+                // System" (bắt request thật 2026-12-01: POST surveys/{id}/subscription/ptracking
+                // {subscriptionCode, surveyAppointmentDate}, gọi bằng tài khoản Kỹ thuật/duyệt —
+                // tài khoản Sale bị 403). Hạ tầng FTI (611) vẫn theo endpoint subscription cũ.
+                long subscriptionId = sv.path("subscriptionId").asLong(0);
+                if (subscriptionId <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
+                    if (partnerSub) {
+                        Map<String, Object> b = new LinkedHashMap<>();
+                        b.put("subscriptionCode", subCode);
+                        b.put("surveyAppointmentDate", LocalDateTime.now().plusDays(1).format(DT));
+                        mustOk(api.call("POST", "surveys/" + id + "/subscription/ptracking", token, b), "subscription/ptracking");
+                        log.add(id + ": đã gửi yêu cầu khảo sát thuê bao sang Partner Tracking System ("
+                            + ("602".equals(subCode) ? "TIN" : "PNC") + ")");
+                    } else if (skipAccessCore) {
+                        // ISP Khác, bước 1 — walkthrough thật của user 2026-12-03: tài khoản
+                        // chuyennt5 (Kỹ thuật) tạo Thuê bao với thông tin kỹ thuật, CHƯA chốt kết quả
+                        // (statusCode để trống — "cập nhật thông tin kỹ thuật rồi bấm lưu").
+                        String techToken = loginAsIspKhacTech();
+                        boolean needsGroupPoint = HIRE_PARTNER_NEEDS_GROUP_POINT.contains(addr.path("hirePartnerCode").asText(""));
+                        Map<String, Object> b = new LinkedHashMap<>();
+                        b.put("subscriptionCode", subCode);
+                        b.put("technicalName", opt(p, "technicalName", "Nguyen Van Ky Thuat"));
+                        b.put("technicalPhoneNumber", opt(p, "technicalPhoneNumber", "0900000000"));
+                        b.put("groupPoint", needsGroupPoint ? opt(p, "groupPoint", "TD-AUTO-TEST") : null);
+                        b.put("ticket", null);
+                        b.put("firstPoint", null);
+                        b.put("finalPoint", null);
+                        b.put("note", null);
+                        b.put("surveyRecommendedDate", null);
+                        b.put("surveyAppointmentDate", null);
+                        b.put("surveyFinalDate", LocalDateTime.now().format(DT));
+                        b.put("surveyDate", null);
+                        b.put("statusCode", null);
+                        b.put("reasonNotOkCode", null);
+                        b.put("reasonCode", null);
+                        b.put("partnerHire", null);
+                        b.put("partners", List.of());
+                        JsonNode created = mustOk(api.call("POST", "surveys/" + id + "/subscription", techToken, b), "subscription (chuyennt5, ISP Khác)").path("data");
+                        subscriptionId = created.asLong();
+                        log.add(id + ": chuyennt5 cập nhật thông tin kỹ thuật + lưu Thuê bao OK (subscriptionId=" + subscriptionId + ")");
+                    } else {
+                        Map<String, Object> b = new LinkedHashMap<>();
+                        b.put("subscriptionCode", subCode);
+                        b.put("note", null);
+                        b.put("surveyRecommendedDate", null);
+                        b.put("surveyAppointmentDate", null);
+                        b.put("surveyFinalDate", LocalDateTime.now().format(DT));
+                        b.put("surveyDate", today);
+                        mustOk(api.call("POST", "surveys/" + id + "/subscription", token, b), "subscription");
+                        log.add(id + ": thuê bao OK");
+                    }
+                }
+                if (skipAccessCore) {
+                    // ISP Khác, bước 2 — walkthrough thật: vẫn tài khoản chuyennt5, bấm "+ Thêm mới"
+                    // Thông tin đối tác (PUT subscription/{id} với partners[]+statusCode) — verify
+                    // sống 2026-12-03 trên survey 44267: PUT này gắn đối tác + Thuê bao = Thành công,
+                    // SAU ĐÓ final-status (bước dưới, chạy bằng token "smToken" gốc = NV duyệt, vd
+                    // linhntm50) mới KHÔNG còn bị chặn SURVEY_DETAIL_NOT_ASSIGNED nữa.
+                    String techToken = loginAsIspKhacTech();
+                    List<Long> partnerIds = resolvePartnerIds(p, techToken);
+                    boolean needsGroupPoint = HIRE_PARTNER_NEEDS_GROUP_POINT.contains(addr.path("hirePartnerCode").asText(""));
                     Map<String, Object> b = new LinkedHashMap<>();
-                    b.put("subscriptionCode", opt(p, "subscriptionCode", "611"));
+                    b.put("statusCode", fail ? FAIL : SUCCESS);
+                    b.put("reasonCode", null);
+                    b.put("reasonNotOkCode", fail ? opt(p, "failReasonCode", "902") : null);
+                    b.put("technicalName", opt(p, "technicalName", "Nguyen Van Ky Thuat"));
+                    b.put("technicalPhoneNumber", opt(p, "technicalPhoneNumber", "0900000000"));
+                    b.put("groupPoint", needsGroupPoint ? opt(p, "groupPoint", "TD-AUTO-TEST") : null);
+                    b.put("ticket", null);
+                    b.put("firstPoint", null);
+                    b.put("finalPoint", null);
                     b.put("note", null);
                     b.put("surveyRecommendedDate", null);
                     b.put("surveyAppointmentDate", null);
                     b.put("surveyFinalDate", LocalDateTime.now().format(DT));
-                    b.put("surveyDate", today);
-                    mustOk(api.call("POST", "surveys/" + id + "/subscription", token, b), "subscription");
-                    log.add(id + ": thuê bao OK");
+                    b.put("surveyDate", null);
+                    b.put("partnerHire", null);
+                    // UNCONFIRMED live cho nhánh fail: trạng thái đối tác "Không thành công" (5803) —
+                    // chỉ verify sống nhánh Thành công (5802) trên survey 44267, xem Javadoc lớp này.
+                    List<Map<String, Object>> partnerRows = new java.util.ArrayList<>();
+                    for (long pid : partnerIds) partnerRows.add(Map.of("partnerId", pid, "statusCode", fail ? "5803" : PARTNER_STATUS_SUCCESS));
+                    b.put("partners", partnerRows);
+                    mustOk(api.call("PUT", "surveys/" + id + "/subscription/" + subscriptionId, techToken, b), "subscription update (thêm đối tác, ISP Khác)");
+                    log.add(id + ": chuyennt5 thêm thông tin đối tác (partnerId=" + partnerIds + "), kết quả Thuê bao = "
+                        + (fail ? "Không thành công" : "Thành công") + " OK");
                 }
-                // 2b. Access
-                if (sv.path("accessId").asLong(0) <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
+                // 2b. Access (bỏ qua với ISP Khác — BMS không tạo Access/Core cho loại này)
+                if (!skipAccessCore && sv.path("accessId").asLong(0) <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
                     Map<String, Object> plan = new LinkedHashMap<>();
                     plan.put("popPlus", null);
                     plan.put("ring", opt(p, "ring", "Cacti"));
@@ -140,8 +309,8 @@ public class LlApproveSurveyGenerator implements Generator {
                     mustOk(api.call("POST", "surveys/" + id + "/access", token, b), "access");
                     log.add(id + ": access OK");
                 }
-                // 2c. Core
-                if (sv.path("coreId").asLong(0) <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
+                // 2c. Core (bỏ qua với ISP Khác)
+                if (!skipAccessCore && sv.path("coreId").asLong(0) <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
                     Map<String, Object> b = dates(today);
                     b.put("mPopSdhNode", null);
                     b.put("interfaceCode", null);
@@ -152,10 +321,28 @@ public class LlApproveSurveyGenerator implements Generator {
                     log.add(id + ": core OK");
                 }
                 if ("supervision".equals(stopAfter)) { r.put("status", "Dừng sau Giám sát (chưa chốt kết quả)"); results.add(r); continue; }
-                // 3. Kết quả khảo sát cuối cùng
+                // TIN/PNC: chốt 2026-12-02 — "Chạy tới" = Hết-Thành công → tool tự "đóng vai" nhân sự
+                // PTS luôn (Tiếp nhận → Phân công → Cập nhật kết quả = Thành công bên PTS), SAU ĐÓ vẫn
+                // chốt tiếp "Kết quả khảo sát cuối cùng" bên BMS = Thành công (không dừng lại ở PTS
+                // như trước — user yêu cầu 2026-12-02 phải thấy kết quả cuối cùng trên BMS luôn).
+                // "Chạy tới" = Hết-Không thành công → không ép PTS thành công, chốt thẳng BMS = Không
+                // thành công (bỏ qua approveViaPts vì không hợp lý vừa báo PTS thành công vừa báo BMS
+                // thất bại).
+                if (partnerSub && !fail) {
+                    // Chốt 2026-12-02: tài khoản PTS mặc định theo loại thuê bao, KHÔNG cho chỉnh
+                    // sửa — TIN (602) dùng HuyenNHK, PNC (603) dùng vanmtt3 (2 tài khoản PTS thật
+                    // khác nhau, mỗi tài khoản chỉ thấy đúng phiếu của loại thuê bao tương ứng).
+                    String ptsUser = "602".equals(subCode) ? "HuyenNHK" : "vanmtt3";
+                    String ptsStatus = approveViaPts(id, r.get("registrationCode").toString(), ptsUser, token, log);
+                    log.add(id + ": " + ptsStatus);
+                }
+                // 3. Kết quả khảo sát cuối cùng — "fail" = chốt Không thành công (205), bắt request
+                // thật cho thấy BMS đòi thêm failReasonCode (vd 901/902/903) khi finalStatusCode=205,
+                // nếu không trả lỗi UNHANDLED_EXCEPTION "Vui lòng chọn nguyên nhân không thành công".
                 Map<String, Object> fs = new LinkedHashMap<>();
-                fs.put("finalStatusCode", SUCCESS);
+                fs.put("finalStatusCode", fail ? FAIL : SUCCESS);
                 fs.put("ftiTechFollow", follow);
+                if (fail) fs.put("failReasonCode", opt(p, "failReasonCode", "902"));
                 LlSmApiSupport.Result fr = api.call("PUT", "surveys/" + id + "/final-status", token, fs);
                 // Một số loại (vd FTTH OFFNET) bắt buộc "Bản vẽ/phương án thi công" → topology = JSON-string {fileId,fileName}
                 // (bắt request thật HNDK002155 / 44154). Chỉ gửi khi BMS đòi.
@@ -164,11 +351,26 @@ public class LlApproveSurveyGenerator implements Generator {
                     fr = api.call("PUT", "surveys/" + id + "/final-status", token, fs);
                     log.add(id + ": gửi kèm bản vẽ/phương án thi công (topology)");
                 }
-                mustOk(fr, "final-status");
+                // ISP Khác OFFNET "không qua hạ tầng FPT" (6102): xác nhận live 2026-12-03 — BMS tự
+                // chốt finalStatusCode ngay khi PUT subscription đạt statusCode=204 (không cần PUT
+                // final-status riêng), khác với "qua hạ tầng FPT" (6101) vẫn cần bước này. PUT
+                // final-status ở đây vẫn luôn thử (để không phải rẽ nhánh theo 6101/6102) — nếu BMS
+                // đã tự chốt từ trước thì trả SURVEY_ALREADY_FINALIZED, coi là thành công luôn.
+                boolean alreadyFinalized = "SURVEY_ALREADY_FINALIZED".equals(fr.json() == null ? "" : fr.json().path("code").asText());
+                if (!alreadyFinalized) mustOk(fr, "final-status");
                 JsonNode after = api.call("GET", "surveys/" + id, token, null).json().path("data").path("survey");
                 r.put("status", after.path("finalStatusName").asText("?"));
-                log.add(id + ": final-status → " + r.get("status"));
+                log.add(id + ": final-status" + (alreadyFinalized ? " (BMS đã tự chốt sẵn)" : "") + " → " + r.get("status"));
             } catch (Exception e) {
+                // Lỗi thoáng qua (CAS/token/đồng bộ BMS) — các bước đều idempotent (đã có thì bỏ qua) nên TỰ THỬ LẠI 1 lần
+                // thay vì bắt người dùng bấm Duyệt lần 2.
+                if (retried.add(id)) {
+                    log.add(id + ": lỗi lần 1 (" + e.getMessage() + ") — tự thử lại…");
+                    ispKhacTechTokenCache = null;
+                    try { Thread.sleep(4000L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                    work.add(id);
+                    continue;
+                }
                 r.put("status", "LỖI: " + e.getMessage());
                 log.add(id + ": " + e.getMessage());
             }
@@ -193,6 +395,211 @@ public class LlApproveSurveyGenerator implements Generator {
         }
         log.add("Tìm " + code + " → " + ids.size() + " khảo sát " + ids);
         return ids;
+    }
+
+    /**
+     * Tự động hoá phía Partner Tracking System cho thuê bao TIN/PNC (BR04-06) — "đóng vai" nhân sự
+     * PTS: Tiếp nhận yêu cầu → Phân công nhân sự → Cập nhật kết quả = Thành công. Reverse-engineer
+     * 2026-12-01/02 từ JS nguồn PTS thật + walkthrough thật (ticket PKSTIN2612020001, tk HuyenNHK).
+     *
+     * <p>Liên kết BMS↔PTS: đã PHÁT HIỆN LÀ SAI (2026-12-02, test thật) rằng mã PTS KHÔNG đơn giản
+     * bằng {@code bms_SurveyCode} đổi tiền tố {@code PKSBMS}→{@code PKSTIN} — PTS tự sinh {@code code}
+     * theo số thứ tự RIÊNG của nó, chỉ TRÙNG NGẪU NHIÊN với số của BMS khi forward tuần tự/đơn lẻ;
+     * khi forward dồn dập (nhiều phiếu cùng lúc, như trong lúc test) 2 chuỗi số lệch nhau — ví dụ
+     * forward {@code PKSBMS2612020019} nhưng PTS tạo {@code PKSTIN2612020013}. Không có field back-
+     * reference nào từ PTS về BMS ({@code GetSurveyById} không có bmsCode/refCode/externalId) → định
+     * danh đúng phiếu bằng cách khớp {@code address} + {@code customerName} (2 field có sẵn ở cả BMS
+     * list item lẫn PTS {@code GetAllSurveyFilter} item, đủ riêng biệt vì address/customerName test
+     * data luôn sinh ngẫu nhiên per-record) — thử khớp theo mã đoán trước (nhanh, vẫn đúng phần lớn
+     * lúc forward đơn lẻ), rớt thì fallback khớp address+customerName. Không có cách tra PTS theo mã
+     * trực tiếp ({@code GetAllSurveyFilter.SurveyCode} không hoạt động độc lập, đã test) — phải liệt
+     * kê theo khoảng ngày tạo rồi lọc lại ở client.</p>
+     */
+    private String approveViaPts(int id, String registrationCode, String ptsUsername, String token, List<String> log) throws Exception {
+        JsonNode bmsItem = findBmsSurveyItem(registrationCode, token);
+        if (bmsItem == null) {
+            throw new GeneratorException("Không tìm được thông tin " + registrationCode + " để tra bên PTS.");
+        }
+        String bmsSurveyCode = bmsItem.path("bms_SurveyCode").asText(null);
+        String address = bmsItem.path("address").asText("");
+        String customerName = bmsItem.path("customerName").asText("");
+        String ptsCodeGuess = bmsSurveyCode != null && bmsSurveyCode.startsWith("PKSBMS")
+            ? "PKSTIN" + bmsSurveyCode.substring("PKSBMS".length()) : null;
+        String cookies = pts.login(ptsUsername);
+        int ptsId = findPtsSurveyId(cookies, ptsCodeGuess, address, customerName);
+        log.add(id + ": PTS (khớp theo mã đoán hoặc địa chỉ/khách hàng) → id " + ptsId);
+
+        JsonNode sv = ptsMustOk(pts.call("POST", "Survey/GetSurveyById", cookies, Map.of("SurveyId", ptsId)), "PTS GetSurveyById").path("data");
+        String status = sv.path("statusCode").asText();
+        String serviceSupportCode = sv.path("serviceSupportCode").asText("10");
+        int refLocationId = sv.path("refLocationId").asInt();
+
+        if ("101".equals(status)) {
+            ptsMustOk(pts.call("POST", "Survey/SurveyAcceptRequirement", cookies,
+                Map.of("SurveyId", ptsId, "StatusCode", "102", "serviceSupportCode", serviceSupportCode)), "PTS Tiếp nhận yêu cầu");
+            log.add(id + ": PTS tiếp nhận yêu cầu OK");
+            status = "102";
+        }
+        if ("102".equals(status)) {
+            JsonNode emp = ptsMustOk(pts.call("GET", "Parapiora/GetEmployee/" + refLocationId, cookies, null), "PTS GetEmployee").path("data");
+            Map<String, Object> supporter = pickPtsSupporter(emp, refLocationId, ptsUsername);
+            Map<String, Object> ab = new LinkedHashMap<>();
+            ab.put("id", ptsId);
+            ab.put("statusCode", "103");
+            ab.put("dataSupporterJson", PtsApiSupport.MAPPER.writeValueAsString(List.of(supporter)));
+            ab.put("isUpdateAssigment", false);
+            ab.put("serviceSupportCode", serviceSupportCode);
+            ab.put("locationId", refLocationId);
+            ptsMustOk(pts.call("POST", "Survey/SurveyAssignment", cookies, ab), "PTS Phân công nhân sự");
+            log.add(id + ": PTS phân công nhân sự OK (" + supporter.get("employeecode") + ")");
+            status = "103";
+        }
+        if (!"105".equals(status)) {
+            JsonNode upload = ptsMustOk(pts.uploadFile("FileStream/UploadRequestForm", cookies, "dummy.png", "image/png", loadDummyPng()),
+                "PTS upload ảnh phương án");
+            String filePath = upload.path("result").asText();
+            Map<String, Object> plan = new LinkedHashMap<>();
+            plan.put("images", Map.of("url", "http://filestreamupload-stag.fpt.vn/api/PartnerTracking/File/Get?filename=", "filename", filePath));
+            plan.put("randomId", "id_" + id);
+            Map<String, Object> detail = new LinkedHashMap<>();
+            detail.put("constructionplan", List.of(plan));
+            detail.put("causelatetime", Map.of());
+            detail.put("constructdesign", Map.of());
+            detail.put("reasonNotOk", Map.of());
+            detail.put("note", "Auto test data");
+            Map<String, Object> rb = new LinkedHashMap<>();
+            rb.put("surveyId", ptsId);
+            rb.put("statusCode", "105");
+            rb.put("dataDetailJson", PtsApiSupport.MAPPER.writeValueAsString(detail));
+            rb.put("finishedDate", LocalDateTime.now().format(DT));
+            rb.put("surveyCoverTimeMinutes", 30);
+            rb.put("existTimeMinutes", 20);
+            rb.put("travelledDistance", 1);
+            rb.put("EmployeeTravelledDistances", List.of());
+            rb.put("serviceSupportCode", serviceSupportCode);
+            ptsMustOk(pts.call("POST", "Survey/SurveyUpdateResult", cookies, rb), "PTS Cập nhật kết quả");
+            log.add(id + ": PTS cập nhật kết quả = Thành công OK");
+        }
+        JsonNode after = ptsMustOk(pts.call("POST", "Survey/GetSurveyById", cookies, Map.of("SurveyId", ptsId)), "PTS GetSurveyById").path("data");
+        return "PTS " + after.path("code").asText("?") + ": " + after.path("statusName").asText("?");
+    }
+
+    /** Tra cả item (registrationCode/bms_SurveyCode/address/customerName — field chỉ có ở list/search,
+     *  GET surveys/{id} đơn lẻ không có bms_SurveyCode/address/customerName ở top level). */
+    private JsonNode findBmsSurveyItem(String registrationCode, String token) {
+        JsonNode r = mustOk(api.call("GET", "surveys?searchText=" + URLEncoder.encode(registrationCode, StandardCharsets.UTF_8)
+            + "&pageNumber=1&pageSize=50", token, null), "tìm thông tin khảo sát").path("data");
+        JsonNode items = r.isArray() ? r : r.path("items");
+        for (JsonNode it : items) {
+            if (registrationCode.equalsIgnoreCase(it.path("registrationCode").asText(""))) {
+                return it;
+            }
+        }
+        return null;
+    }
+
+    /** PTS GetAllSurveyFilter.SurveyCode không lọc được độc lập (đã test) — liệt kê theo khoảng ngày
+     *  tạo rồi lọc lại ở client. Thử khớp {@code code} đoán trước (nhanh, hay đúng khi forward đơn
+     *  lẻ); nếu không thấy — hoặc tìm thấy mã đoán nhưng address/customerName không khớp (coincidence
+     *  trùng mã của 1 phiếu KHÁC) — fallback khớp đúng theo {@code address}+{@code customerName}. */
+    private int findPtsSurveyId(String cookies, String ptsCodeGuess, String address, String customerName) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("Draw", 1);
+        body.put("PageNumber", 1);
+        body.put("PageSize", 200);
+        body.put("SurveyCode", "");
+        body.put("AssignedBy", "");
+        body.put("StatusCode", "");
+        body.put("BusinessPlaceId", "");
+        body.put("CreatedDateFrom", LocalDate.now().minusDays(90).format(PTS_DATE));
+        body.put("CreatedDateTo", LocalDate.now().plusDays(30).format(PTS_DATE));
+        body.put("ListRefServiceGroupId", "");
+        body.put("ListBranchId", "");
+        body.put("ListRefServiceTypeId", "");
+        JsonNode resp = ptsMustOk(pts.call("POST", "survey/GetAllSurveyFilter", cookies, body), "PTS GetAllSurveyFilter").path("data");
+        List<JsonNode> addressMatches = new ArrayList<>();
+        for (JsonNode it : resp) {
+            boolean addrMatch = !address.isBlank() && address.equalsIgnoreCase(it.path("address").asText(""))
+                && customerName.equalsIgnoreCase(it.path("customerName").asText(""));
+            if (addrMatch) addressMatches.add(it);
+            if (ptsCodeGuess != null && ptsCodeGuess.equals(it.path("code").asText()) && addrMatch) {
+                return it.path("id").asInt(); // mã đoán đúng VÀ khớp cả address/customerName — chắc chắn đúng phiếu
+            }
+        }
+        if (addressMatches.size() == 1) return addressMatches.get(0).path("id").asInt();
+        if (addressMatches.size() > 1) {
+            throw new GeneratorException("Tìm thấy " + addressMatches.size() + " phiếu PTS cùng address+customerName ("
+                + address + " / " + customerName + ") — không thể xác định đúng phiếu, cần đối chiếu tay.");
+        }
+        throw new GeneratorException("Không tìm thấy phiếu PTS cho address='" + address + "', customerName='" + customerName
+            + "' (mã đoán " + ptsCodeGuess + ") trong 90 ngày gần đây (tài khoản PTS có thể không thấy phiếu này).");
+    }
+
+    /**
+     * Chọn đối tác/khối/nhân sự để Phân công — KHÔNG lấy đối tác đầu danh sách một cách mù quáng
+     * (dữ liệu thật cho thấy nhiều đối tác không hề có nhân sự nào, vd "TIN-BGG TF" ở locationId 240
+     * trong khi "TIN BGG-01" cùng tỉnh có nhân sự ở hầu hết các khối) — duyệt tất cả đối tác, ưu
+     * tiên tổ hợp đối tác/khối đã xác nhận CÓ nhân sự khớp đúng (không phải fallback blockId=0), để
+     * Phân công luôn thành công bất kể tỉnh/thành nào.
+     */
+    private Map<String, Object> pickPtsSupporter(JsonNode emp, int refLocationId, String ptsUsername) {
+        JsonNode partners = emp.path("partners");
+        if (!partners.isArray() || partners.isEmpty()) throw new GeneratorException("Không có đối tác nào ở locationId " + refLocationId);
+
+        JsonNode partner = null, block = null, employee = null;
+        for (JsonNode p : partners) {
+            int pid = p.path("partner").asInt();
+            for (JsonNode b : emp.path("blocks")) {
+                if (b.path("partnerId").asInt() != pid) continue;
+                int bid = b.path("id").asInt();
+                for (JsonNode e : emp.path("employees")) {
+                    if (e.path("partnerId").asInt() == pid && e.path("blockId").asInt() == bid) {
+                        partner = p; block = b; employee = e; break;
+                    }
+                }
+                if (employee != null) break;
+            }
+            if (employee != null) break;
+        }
+        if (employee == null) { // không đối tác nào có khối khớp đúng → fallback nhân sự chung (blockId=0) của đối tác đầu tiên
+            partner = partners.get(0);
+            int partnerId = partner.path("partner").asInt();
+            for (JsonNode b : emp.path("blocks")) {
+                if (b.path("partnerId").asInt() == partnerId) { block = b; break; }
+            }
+            if (block == null) throw new GeneratorException("Không có khối (block) nào cho đối tác " + partnerId);
+            for (JsonNode e : emp.path("employees")) {
+                if (e.path("partnerId").asInt() == partnerId) { employee = e; break; }
+            }
+            if (employee == null) throw new GeneratorException("Không tìm được đối tác nào có nhân sự ở locationId " + refLocationId);
+        }
+        int partnerId = partner.path("partner").asInt();
+        int blockId = block.path("id").asInt();
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("partnercode", partner.path("code").asInt());
+        s.put("partnername", partner.path("supporter").asText());
+        s.put("partnerownertype", String.valueOf(partner.path("ownerType").asInt()));
+        s.put("blockid", blockId);
+        s.put("blockname", block.path("subName").asText());
+        s.put("accountid", 0);
+        s.put("accountinside", employee.path("insideAccount").asText());
+        s.put("accountemail", employee.path("email").asText());
+        s.put("emptypecode", "802");
+        s.put("employeecode", employee.path("codeEmployee").asText());
+        s.put("createdat", LocalDateTime.now().format(DT));
+        s.put("createdby", ptsUsername);
+        s.put("locationid", refLocationId);
+        s.put("partnerid", partnerId);
+        s.put("travelleddistance", 1);
+        return s;
+    }
+
+    private static JsonNode ptsMustOk(PtsApiSupport.Result r, String what) {
+        if (!r.ok()) {
+            String j = String.valueOf(r.json());
+            throw new GeneratorException(what + " thất bại (HTTP " + r.status() + "): " + (j.length() > 500 ? j.substring(0, 500) + "…" : j));
+        }
+        return r.json();
     }
 
     private static Map<String, Object> dates(String today) {

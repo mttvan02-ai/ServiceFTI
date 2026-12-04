@@ -166,6 +166,9 @@ src/main/java/com/fpt/autodata/
 | Class | API type | Mô tả |
 |---|---|---|
 | `LlApiProbeGenerator` | `ll.api-probe` | Tự login LL (TGT → `/ll/account/signincas` → cookie) rồi GET/POST 1 path `/ll/...`, trả status + body. Công cụ dò API — chưa có payload tạo YCHD LL (xem `memory/api-contracts.md` §LL). UI: trang `/ll`. |
+| `LlInsertBmsRegistrationGenerator` | `ll.insert-bms-registration` | BMS Bước 2 — nhập cước/điều khoản HĐ rồi gửi Yêu cầu tạo HĐ/PL (POST `registration/{id}` `isUpdateTemp=false` → "Chờ BGĐ duyệt"). `dryRun=true` chỉ dựng body. Chưa live-verify POST |
+| `LlSaveChargeDetailsGenerator` | `ll.save-charge-details` | Lưu cước chi tiết theo từng địa chỉ (UI Bước 2: nhập tổng → tick dòng → Thêm chi tiết chia đều → Lưu cước) |
+| `LlCmExecuteGenerator` | `ll.cm-execute` | Bước 4 — new-CM tạo HĐ/PL theo mã CMR (ủy quyền logic `CmCskhExecuteGenerator`: create-contract → update-status=4). UI nối thêm `registration.approve-cm` sync BMS v2 |
 
 ### `impl/service/ivoice/` — Đấu số thoại
 

@@ -812,3 +812,87 @@ Các trang là HTML server-render; endpoint data (Kendo DataSource `read`) nằm
   `PUT surveys/{id}/final-status` {finalStatusCode:"204", ftiTechFollow:"Chuyennt5"} — thiếu Access/Core → SURVEY_DETAIL_NOT_ASSIGNED (kể cả OFFNET); loại FTTH trả TOPOLOGY_REQUIRED → thêm `topology:"{\"fileId\":..,\"fileName\":..}"` (JSON-string, ảnh upload qua construction-plan-images).
 - Mã: survey-partner-types 611 Hạ tầng FTI · 607 FTI · 605 INF · 606 NOC · 602 TIN · 603 PNC; status 204 Thành công / 203 Chưa khảo sát.
 - Tool: generator `ll.approve-survey` + khối "Bước 3 — Duyệt phiếu khảo sát" trên /ll (tự điền mã sau bước 2).
+
+### LL — "Bước 4 — Tạo hợp đồng / phụ lục" (UI placeholder, 2026-12-03)
+- Theo yêu cầu dựng giao diện tương tự iVoice/SM (card "new-CM thực hiện YCHD" → sinh HĐ + PL) cho LL, nhưng
+  luồng tạo YCHD/HĐ/PL thật của LL vẫn **CHƯA reverse-engineer được** (xem §774/§783/§882 ở trên) — nên bước
+  này mới dựng UI (input Mã YC/ĐK + Tài khoản new-CM duyệt + nút "Tạo hợp đồng/phụ lục", layout giống `s3`/Bước 3),
+  bấm nút hiện cảnh báo "Chưa hỗ trợ" thay vì gọi API. Code: `s4`/`llStep4Body` trong `app.js` (`mountIvoiceCard`,
+  pageKind `'ll'`), nối ngay sau `llStep3Body`.
+- Khi bắt được payload thật (walk 1 lần tạo HĐ/PL LL trên staging để capture POST, giống cách `voice1800.cm-execute`
+  được xác nhận cho iVoice/1800): thêm generator `ll.create-contract` (hoặc tái dùng `*.cm-execute` nếu LL cũng chạy
+  qua new-CM với CMR code) rồi thay thân `onclick` của `s4Button` bằng lệnh gọi `api.generate(...)` thật, theo đúng
+  pattern try/catch + dòng log của Bước 3.
+
+### LL — "Thêm chi tiết" / nhập cước theo địa chỉ — ✅ ENDPOINT CONFIRMED LIVE 2026-12-03 (CH00086825), payload full nhưng CHƯA submit được (thiếu 1 bước trước đó)
+- Reverse-engineer từ bundle `sm/v2/assets/index.kn8amSz4.js` (route map) → chunk lazy `index.BTIij5X3.js`
+  (route React `/ll/bms/charge-details`) — đây chính là màn "Thêm chi tiết" LL mà user mô tả (nhập Cước 1 lần +
+  Cước trả trước/trả sau, tick địa chỉ, chia đều).
+- URL màn thật: lấy từ `GET bms-service/api/registration/integrated-service-deploy-link?RegistrationId=<id>&UseFormContractNo=true`
+  → `data[].urlCreateRegist` = `https://ftms-stag.fpt.net/sm/v2/ll/bms/charge-details?refcode=<CH>_<registrationId>&serviceGroupId=11000&serviceTypeId=<id>&isIntergratedService=false&callback=...bmsv2/opportunity/create-registration?refCode=...`.
+  Field `data[].serviceTypes[].integratedDeployments[]` = các địa chỉ đã khảo sát Thành công, chờ nhập cước
+  (confirmed CH00086825/registrationId=101082/SD WAN_ILL có đúng 2 địa chỉ — khớp ví dụ user đưa ra 2 địa chỉ).
+- **API thật (base `sm/v2/ll/api/v1`, SM token)**:
+  - `GET bms-charge-details?refCode=<CH>_<registrationId>&serviceGroupId=11000&serviceTypeId=<id>` → `{contractValue,
+    paymentTypeCode, paymentTypeName, readOnly, rows:[{rowNumber, totalRows, refCode, refKey, serviceGroupId/Name,
+    serviceTypeId/Name, registrationCode, address, isExist, bandwidth, internationalBandwidth}]}` — mỗi `row` = 1
+    địa chỉ (từ integratedDeployments) chờ nhập cước. LIVE: CH00086825_101082 → 2 rows (HNDK002176-0004-0001,
+    HNDK002176-0001), `contractValue:0`, `paymentTypeCode:"3902"`.
+  - `POST bms-charge-details` body (khớp hàm minified `Nt` trong bundle):
+    `{refCode, serviceTypeId, serviceGroupId, isIntergratedService: bool, chargeCurrentDetails:[{paymentTypeCode,
+    totalAmt, registrationCode, initialFee, totalMonth, bandwidth, internationalBandwidth}]}`.
+  - Hằng số `paymentTypeCode`: **3901** = "Trả trước" (PREPAID, bắt buộc `totalMonth` = số tháng trả trước),
+    **3902** = "Trả hàng tháng"/trả sau (`totalMonth` luôn 0). Field label đổi theo loại: `initialFee` luôn "Chi
+    phí lắp đặt ban đầu" = cước 1 lần; `totalAmt` = "Cước trả trước" (nếu 3901) hoặc "Cước hàng tháng" (nếu 3902).
+  - Validate CLIENT-SIDE lặp lại Ở SERVER (confirmed live, không chỉ FE): tổng `Σ(initialFee+totalAmt)` của TẤT
+    CẢ rows phải khớp CHÍNH XÁC với `contractValue` hiện tại của registration — sai thì server trả
+    `{"success":false,"code":"BMS_CHARGE_TOTAL_MISMATCH","error":{"message":"Tổng tiền không khớp với giá trị
+    phụ lục trên PLHD, vui lòng cập nhật đúng"}}`. Đây chính là lý do UI cần "chia đều": user nhập 1 số tổng,
+    tool chia đều cho N dòng để tổng khớp `contractValue`.
+  - Tool: generator **`ll.save-charge-details`** (`LlSaveChargeDetailsGenerator.java`) — POST đã implement đúng
+    shape trên, nhận `chargeCurrentDetailsJson` (mảng JSON). GET dùng lại `ll.api-get` (path `bms-charge-details?...`).
+- **⚠️ CHẶN LIVE TEST 2026-12-03**: `GET registration/101082` (bms-service) cho CH00086825 trả **`contractValue:
+  null`** (registration còn ở trạng thái nháp — chưa từng chạy bước "Tạo yêu cầu hợp đồng" nào, mọi field
+  contract-term đều null) — khi POST `bms-charge-details` với tổng thử 2×(100+1000)=2200 (đúng ví dụ user: cước
+  1 lần 200, cước tháng 2000, chia đều 2 địa chỉ) → **`BMS_CHARGE_TOTAL_MISMATCH`** (server so với `contractValue`
+  hiện tại, không phải 0 lẫn 2200 khớp nhau được vì field đang null/0). Tức là `contractValue` (= "Giá trị HĐ/PL")
+  phải được SET ở một bước KHÁC, TRƯỚC KHI vào màn charge-details này. User xác nhận (2026-12-03): nhập ở
+  **"Bước 2"** — chính là wizard bmsv2 `/opportunity/create-registration?refCode=...` (URL `callback` của
+  `integrated-service-deploy-link` ở trên trỏ thẳng tới đây).
+- **🔍 Đào tiếp bước 2 (bmsv2, app RIÊNG, KHÁC hẳn /ll và /sm/v2)** — từ bundle
+  `bmsv2/assets/index.8kTeRyYp.js` + chunk lazy `create-registration.CrRhYk6B.js`:
+  - `d.setFieldValue("contractValue",(te??0)+(q??0))` — **CONFIRMED: `contractValue` = `feeContract` +
+    `monthlyFeeContract`, tự tính, KHÔNG phải nhập tay riêng.** Tức ví dụ user (cước 1 lần 200 + cước tháng
+    2000 = 2200) chính là `feeContract=200, monthlyFeeContract=2000` nhập ở Bước 2 → `contractValue=2200` tự
+    set → khớp đúng tổng mà Bước 4 (charge-details) đòi hỏi khi chia đều cho N địa chỉ.
+  - Endpoint (RTK Query slice trong `bmsv2-index.js`): `GET /api/registration/{id}` (đọc — đã dùng qua
+    `/api/proxy/registration/{id}`), **`POST /api/registration/{id}`** = `insertRegistration` mutation (dùng cho
+    CẢ record đã tồn tại, không chỉ tạo mới — khớp mô tả cũ ở §SM "POST /registration/100847 (lưu YCHD nháp
+    bước 1→2)"), **`PUT /api/registration/{id}`** = `updateRegistration` — generic React hook `fn()` dùng
+    `insertRegistration` (biến `P`) cho nút "Tiếp theo"/"Xác nhận & Gửi" của wizard 3-bước (0: dịch vụ/thành
+    viên, 1: billing/tech/deploy addresses, 2: điều khoản hợp đồng — field `feeContract`/`monthlyFeeContract`
+    nằm ở bước nào trong 3 bước UI này CHƯA xác định được, có thể gộp vào bước cuối "Xác nhận & Gửi" luôn).
+  - **CHƯA trích được function build request body chính xác** (tên biến minified đụng hàng nhiều scope, request
+    thật nằm trong 1 hook dùng chung `fn()`/`mn()` — không đủ tín hiệu để suy ra toàn bộ field bắt buộc của
+    `insertRegistrationRequest`/`updateRegistrationRequest`).
+  - **⚠️ ĐÃ THỬ 1 lần PUT `bms-service/api/registration/101082`** với body = chính GET response của registration
+    đó (echo nguyên `listBillingContact`/`listTechContact`/`listDeployAddress`/`customer`/...), chỉ sửa
+    `feeContract=200, monthlyFeeContract=2000, contractValue=2200` (+ set default cho vài field null bắt buộc:
+    `typeContract=1, typeDocContract=1, location=4, paymentMethod=2, limitCreditDay=30, dateContractMonth=1`)
+    → **HTTP 400 `BUSINESS_ERROR`: "Giá trị LeasedLine không đồng bộ. Vui lòng cập nhật triển khai dịch vụ."**
+    Request KHÔNG được lưu (400 → không side-effect). Nghĩa là server so `contractValue` mình set với 1 giá trị
+    "LeasedLine" tính từ nơi khác (rất có thể từ tổng `listIntegrateDeployAddress`/charge-details hiện có — vẫn
+    đang là 0 vì lần save charge-details duy nhất đã chạy là bản test 0đ) — tức có khả năng **thứ tự đúng còn có
+    thể ngược lại** (charge-details phải khớp SỐ ĐANG CÓ trước, rồi registration PUT mới đồng bộ theo, hoặc cả
+    hai phải cùng được cập nhật trong 1 lần submit của đúng 1 màn mà chưa tìm ra) — KHÔNG nên đoán tiếp bằng
+    cách thử PUT/POST trực tiếp trên CH00086825 (registration thật, đang dùng chung trên staging).
+  - **Cần user**: mở DevTools → Network trên chính màn Bước 2 (nơi họ nhập cước 1 lần/cước tháng) → bấm nút lưu
+    thật (Tiếp theo / Xác nhận & Gửi) → "Copy as cURL" request đó, dán cho AI — đúng kỹ thuật dự án đã dùng cho
+    mọi endpoint BMS khác (xem docstring `InsertBmsRegistrationGenerator`). Có cURL thật mới viết generator
+    `ll.save-registration-terms` (hoặc tên tương đương) + nối vào UI Bước 4 (`llStep4Body`, hiện vẫn placeholder).
+
+- **LL Bước 4 backend (2026-12-03)**: generator `ll.cm-execute` (`LlCmExecuteGenerator`) — new-CM chạy theo `regCode` (CMR), không phụ thuộc loại dịch vụ nên ủy quyền nguyên logic `CmCskhExecuteGenerator` (detail → check-registration → create-contract → chỉ update-status=4 khi đã finalize). UI Bước 4: `auth.get-new-cm-token` → `ll.cm-execute` → `registration.approve-cm` (old-CM sync BMS v2, chỉ khi new-CM finalize). **Đã verify**: auth + lookup new-CM chạy (CMR giả → "Không tìm thấy registration"). **CHƯA live-verify** create-contract thật cho LL — tiền đề: đã `ll.save-charge-details` khớp contractValue + BGĐ duyệt BMS để có mã CMR (blocker `contractValue` ở "Bước 2" bmsv2 vẫn mở, xem trên). Lưu ý bug đã sửa cùng ngày: ghép RefCode theo `services[].serviceType` ↔ `survey.serviceTypeId` (trước đó ghép sai `x.id` nên RefCode luôn rỗng).
+
+- **LL · BMS Bước 2 backend (2026-12-03)**: `ll.insert-bms-registration` (`LlInsertBmsRegistrationGenerator`) — GET `registration/{id}` (lấy serviceId, saleName, listDeployAddress→isSelected=true) + điều khoản user nhập (`feeContract`, `monthlyFeeContract`, `contractValue`=tổng, `dateContractMonth`, `limitCreditDay`) → POST `registration/{id}` `isUpdateTemp=false` (khung `cskh.insert-registration` bước 3). **Verify**: `dryRun` trên CH00086825_101082 dựng đúng body (2 địa chỉ, contractValue 2200). **CHƯA POST thật** (lần PUT echo trước bị 400 "Giá trị LeasedLine không đồng bộ" — cần cURL thật của nút "Xác nhận & Gửi" để đối chiếu field LL, vd `listIntegrateDeployAddress` đang null trong GET). UI: khối "BMS · Bước 2" trong panel CƯỚC & CHI TIẾT (dùng chung 2 ô cước), có checkbox dryRun.
+
+- **✅ BMS Bước 2 (bmsv2 create-registration) — ĐÃ DÒ TRỰC TIẾP 2026-12-03** (đăng nhập thitlh, CH00086825_101083 Cloud connect; chỉ đọc, không submit/không lưu nháp). Wizard 3 bước: 1 Thông tin chung → 2 Thông tin dịch vụ → 3 Xác nhận. Bấm "Tiếp theo" 1→2 là chuyển client-side, KHÔNG gọi POST nào. Field Bước 2 (id input → nhãn): `typeDocContract` Loại văn bản* (1 Hợp đồng · 2 Phụ lục · 3 Bổ sung phụ lục; UI chỉ hiện 1/2; =2 thì bắt buộc `contractNo`) · `limitCreditDay` Hạn mức công nợ* (mặc định 30, >0) · `typeContract` Phân loại hợp đồng* (1 Hợp đồng dịch vụ · 2 Hợp đồng tích hợp · 3 Hợp đồng hợp tác; UI chỉ hiện 1 và 3) · `location` **Pháp nhân ký HĐ*** (KHÔNG phải vùng miền: id 8 "Công ty TNHH MTV Viễn thông quốc tế FPT"/SG, id 4 "Chi nhánh Công ty TNHH MTV Viễn thông quốc tế FPT"/HN — GET `master-data/locations-for-regist`) · `paymentMethod` Hình thức thanh toán* (**1 Trả trước · 2 Trả sau**, mặc định Trả sau) · `feeContract` Cước trả một lần* · `monthlyFeeContract` Cước tháng* (đổi nhãn "Cước trả trước" khi paymentMethod=1) · `dateContractMonth` Số tháng sử dụng* (mặc định 1; nhãn "Số tháng trả trước" khi =1; >0, ≤999) · `contractValue` Giá trị HĐ/PL (tự tính=fee+monthly) · `paymentTerm` Kỳ hạn thanh toán · `effectiveContractDate` Ngày hiệu lực · `acceptanceDate` Thời hạn KH nghiệm thu · `contractNumber` Số HĐ/PL bản cứng · `notes`(100) · `description`(500) · checkbox Hợp đồng đại lý / tự động gia hạn / Điều khoản đối soát / Nợ HĐ-PL / Bảo hành Onsite. Validate FE (hàm `yn`): bắt buộc typeDocContract, typeContract, location, paymentMethod, feeContract, monthlyFeeContract, dateContractMonth>0, ≥1 địa chỉ triển khai (non-integrated cần đủ Người LH/Email/SĐT), ≥1 liên hệ thu cước (đủ Tên/Email/SĐT/Địa chỉ), ≥1 liên hệ kỹ thuật (đủ Tên/Email/SĐT); paymentTerm & effectiveContractDate KHÔNG validate. Khối: LIÊN HỆ THU CƯỚC (Thêm liên hệ thu cước), LIÊN HỆ KỸ THUẬT, THÔNG TIN TRIỂN KHAI (nút "Thêm chi tiết"; địa chỉ lấy từ tool, báo "Vui lòng bổ sung thông tin triển khai"). "Thêm chi tiết" → `onSaveDraftAndRedirect` (lưu nháp rồi chuyển sang `integrated-service-deploy-link`); bấm khi form còn trống không mở modal (chưa rõ nguyên nhân — có thể cần form hợp lệ). Endpoint khác thấy trong bundle: `POST registration/deploy-address-from-tool`, `POST registration/deploy-address-by-service-type`.
