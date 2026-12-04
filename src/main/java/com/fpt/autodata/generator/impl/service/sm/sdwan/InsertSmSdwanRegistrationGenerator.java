@@ -67,7 +67,7 @@ public class InsertSmSdwanRegistrationGenerator implements Generator {
                 ParamSpec.text("billingName").label("Tên liên hệ thanh toán").defaultValue("qc"),
                 ParamSpec.text("billingEmail").label("Email thanh toán").required().placeholder("vanmtt3@fpt.com"),
                 ParamSpec.text("billingPhone").label("SĐT thanh toán").defaultValue("0345844589"),
-                ParamSpec.number("districtId").label("District ID").defaultValue(1000009712),
+                ParamSpec.number("districtId").label("District ID (districtId từ BAM)").defaultValue(1000009696),
                 ParamSpec.number("wardId").label("Ward ID (0 = dùng districtId)").defaultValue(0),
                 ParamSpec.text("address").label("Địa chỉ triển khai").defaultValue("22 Nguyễn Văn A"),
                 ParamSpec.text("districtName").label("Tên quận/huyện").defaultValue(""),
