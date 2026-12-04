@@ -162,16 +162,15 @@ public class InsertSmWindows365RegistrationGenerator implements Generator {
         String smUrl = SM_SD_BASE + "/registrations";
         String smResult;
         trace(log, "POST " + smUrl + " svcGroup=2000 svcType=2003 refCode=" + refCode + " packId=" + packId);
-        try {
-            JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
-            smResult = smResp != null ? smResp.toString() : "{}";
-            boolean ok = smResp != null && smResp.path("success").asBoolean(false);
-            if (ok) { trace(log, "SM SD POST OK"); }
-            else { String msg = smResp != null ? smResp.path("error").path("message").asText("?") : "?"; trace(log, "SM SD NOTOK: " + msg); smResult = "sm-failed: " + msg; }
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM lỗi: " + m.substring(0, Math.min(250, m.length())));
-            smResult = "sm-exception: " + m.substring(0, Math.min(250, m.length()));
+        JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
+        smResult = smResp != null ? smResp.toString() : "{}";
+        boolean smOk = smResp != null && smResp.path("success").asBoolean(false);
+        if (smOk) {
+            trace(log, "SM SD POST OK");
+        } else {
+            String smMsg = smResp != null ? smResp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
+            trace(log, "SM SD NOTOK: " + smMsg);
+            throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
         }
 
         long contractValue = feeContract + monthlyFee;

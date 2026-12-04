@@ -206,18 +206,17 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
 
     private String callSm(HttpClient client, String url, String smToken, ObjectNode smBody, List<String> log, String refCode, int packId) {
         trace(log, "POST " + url + " serviceGroup=" + SERVICE_GROUP + " serviceType=" + SERVICE_TYPE + " refCode=" + refCode + " packId=" + packId);
-        try {
-            JsonNode resp = postJson(client, url, smToken, toJson(smBody), log);
-            String result = resp != null ? resp.toString() : "{}";
-            boolean ok = resp != null && resp.path("success").asBoolean(false);
-            if (ok) { trace(log, "SM SD POST OK"); }
-            else { String msg = resp != null ? resp.path("error").path("message").asText("?") : "?"; trace(log, "SM SD NOTOK: " + msg); result = "sm-failed: " + msg; }
-            return result;
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM SD lỗi: " + m.substring(0, Math.min(250, m.length())));
-            return "sm-exception: " + m.substring(0, Math.min(250, m.length()));
+        JsonNode resp = postJson(client, url, smToken, toJson(smBody), log);
+        String result = resp != null ? resp.toString() : "{}";
+        boolean ok = resp != null && resp.path("success").asBoolean(false);
+        if (ok) {
+            trace(log, "SM SD POST OK");
+        } else {
+            String smMsg = resp != null ? resp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
+            trace(log, "SM SD NOTOK: " + smMsg);
+            throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
         }
+        return result;
     }
 
     private String callBms(HttpClient client, String bmsBase, String bmsToken, int registrationId, String opportunityId,

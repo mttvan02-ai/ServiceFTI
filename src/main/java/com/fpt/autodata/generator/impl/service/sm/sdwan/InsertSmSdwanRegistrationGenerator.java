@@ -60,13 +60,18 @@ public class InsertSmSdwanRegistrationGenerator implements Generator {
                 ParamSpec.number("months").label("Số tháng sử dụng").defaultValue(1),
                 ParamSpec.number("vat").label("VAT (%)").defaultValue(10),
                 ParamSpec.number("isAddOn").label("Gói add-on? (0/1)").defaultValue(0),
-                ParamSpec.number("licenseSize").label("License size").defaultValue(1),
+                ParamSpec.text("packServiceDetail").label("Chi tiết gói (vd: 1-Site, 2-Site)").defaultValue(""),
 
                 ParamSpec.number("locationId").label("Tỉnh/Thành (locationId)").defaultValue(8),
+                ParamSpec.text("provinceName").label("Tên tỉnh/thành").defaultValue(""),
                 ParamSpec.text("billingName").label("Tên liên hệ thanh toán").defaultValue("qc"),
                 ParamSpec.text("billingEmail").label("Email thanh toán").required().placeholder("vanmtt3@fpt.com"),
                 ParamSpec.text("billingPhone").label("SĐT thanh toán").defaultValue("0345844589"),
                 ParamSpec.number("districtId").label("District ID").defaultValue(1000009712),
+                ParamSpec.number("wardId").label("Ward ID (0 = dùng districtId)").defaultValue(0),
+                ParamSpec.text("address").label("Địa chỉ triển khai").defaultValue("22 Nguyễn Văn A"),
+                ParamSpec.text("districtName").label("Tên quận/huyện").defaultValue(""),
+                ParamSpec.text("wardName").label("Tên phường/xã").defaultValue(""),
                 ParamSpec.text("techName").label("Tên liên hệ kỹ thuật").defaultValue("qc"),
                 ParamSpec.text("techEmail").label("Email kỹ thuật").required().placeholder("vanmtt3@fpt.com"),
                 ParamSpec.text("techPhone").label("SĐT kỹ thuật").defaultValue("0345855458"),
@@ -95,19 +100,24 @@ public class InsertSmSdwanRegistrationGenerator implements Generator {
         int    packId    = (int) Params.optInt(p, "packId", 0);
         if (packId == 0) throw new GeneratorException("packId là bắt buộc");
         String packName    = Params.requireString(p, "packName");
-        String packIdentifier = Params.optString(p, "packIdentifier", "1");
         long   packPrice   = Params.optInt(p, "packPrice", 0);
         int    qty         = (int) Params.optInt(p, "qty", 1);
         int    months      = (int) Params.optInt(p, "months", 1);
         int    vat         = (int) Params.optInt(p, "vat", 10);
         int    isAddOn     = (int) Params.optInt(p, "isAddOn", 0);
-        int    licenseSize = (int) Params.optInt(p, "licenseSize", 1);
+        String packServiceDetail = Params.optString(p, "packServiceDetail", "");
 
         int    locationId   = (int) Params.optInt(p, "locationId", 8);
         String billingName  = Params.optString(p, "billingName", "qc");
         String billingEmail = Params.requireString(p, "billingEmail");
         String billingPhone = Params.optString(p, "billingPhone", "0345844589");
         long   districtId   = Params.optInt(p, "districtId", 1000009712);
+        long   wardId       = Params.optInt(p, "wardId", 0); if (wardId == 0) wardId = districtId;
+        String address      = Params.optString(p, "address", "22 Nguyễn Văn A");
+        String provinceName = Params.optString(p, "provinceName", "");
+        String districtName = Params.optString(p, "districtName", "");
+        String wardName     = Params.optString(p, "wardName", "");
+        String addressFull  = address + (districtName.isEmpty() ? "" : ", " + districtName) + (provinceName.isEmpty() ? "" : ", " + provinceName);
         String techName     = Params.optString(p, "techName", "qc");
         String techEmail    = Params.requireString(p, "techEmail");
         String techPhone    = Params.optString(p, "techPhone", "0345855458");
@@ -130,25 +140,25 @@ public class InsertSmSdwanRegistrationGenerator implements Generator {
         smReg.put("refCode", refCode); smReg.put("serviceGroup", SERVICE_GROUP); smReg.put("serviceType", SERVICE_TYPE);
         smReg.put("status", 0); smReg.put("attachFile", "[]"); smReg.put("attachFileMaterial", "[]");
         smReg.putNull("note"); smReg.put("initServiceCharge", 0); smReg.put("discount", 0); smReg.put("discountType", 2);
-        smReg.put("totalMoney", totalMoney); smReg.put("discountProduct", 0); smReg.put("discountTypeProduct", 2);
-        smReg.put("totalMoneyProduct", 0); smReg.put("vat", vat); smReg.putNull("description");
+        smReg.put("totalMoney", 0); smReg.put("discountProduct", 0); smReg.put("discountTypeProduct", 2);
+        smReg.put("totalMoneyProduct", totalMoney); smReg.put("vat", vat); smReg.putNull("description");
         smReg.put("isTrialContract", 0); smReg.put("createUser", saleUsername); smReg.put("requestType", 1);
 
-        ObjectNode dataValue = MAPPER.createObjectNode();
-
         ObjectNode serviceInfor = MAPPER.createObjectNode();
-        serviceInfor.put("id", 0); serviceInfor.set("dataValue", dataValue);
+        serviceInfor.put("id", 0); serviceInfor.putNull("dataValue");
 
+        // type=2 → SM lưu vào productServiceList (table "Sản phẩm dịch vụ" trên trang deploy)
+        // type=1 → SM lưu vào packageList (không hiện trên table)
         ObjectNode dd = MAPPER.createObjectNode();
-        dd.put("id", 0); dd.put("type", 1); dd.put("packageServiceId", packId);
+        dd.put("id", 0); dd.put("type", 2); dd.put("packageServiceId", packId);
         dd.put("serviceGroup", SERVICE_GROUP); dd.put("serviceType", SERVICE_TYPE);
-        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.put("packageIdentifier", packIdentifier);
+        dd.put("unitPrice", packPrice); dd.put("quantity", qty); dd.putNull("packageIdentifier");
         dd.putNull("description"); dd.putNull("note");
-        dd.putNull("provinceId"); dd.putNull("districtId"); dd.putNull("wardId");
-        dd.put("address", ""); dd.put("addressFull", ""); dd.put("provinceName", ""); dd.put("districtName", ""); dd.put("wardName", "");
-        dd.put("contactName", ""); dd.put("contactPhone", ""); dd.put("contactEmail", "");
-        dd.put("status", 0); dd.put("name", packName); dd.put("packageServiceDetail", "");
-        dd.put("licenseSize", licenseSize); dd.put("isLadderPrice", 1); dd.put("isManualAmount", false);
+        dd.put("provinceId", locationId); dd.put("districtId", districtId); dd.put("wardId", wardId);
+        dd.put("address", address); dd.put("addressFull", addressFull); dd.put("provinceName", provinceName); dd.put("districtName", districtName); dd.put("wardName", wardName);
+        dd.put("contactName", techName); dd.put("contactPhone", techPhone); dd.put("contactEmail", techEmail);
+        dd.put("status", 0); dd.put("name", packName); dd.put("packageServiceDetail", packServiceDetail);
+        dd.put("licenseSize", 0); dd.put("isLadderPrice", 0); dd.put("isManualAmount", false);
         dd.put("monthUse", months); dd.put("intoMoney", totalMoney); dd.put("monthUser", months);
         dd.put("isAddOn", isAddOn); dd.put("isTrial", 0); dd.put("prepaidMonth", 0);
         ObjectNode ddw = MAPPER.createObjectNode();
@@ -162,16 +172,15 @@ public class InsertSmSdwanRegistrationGenerator implements Generator {
         String smUrl = SM_SD_BASE + "/registrations";
         String smResult;
         trace(log, "POST " + smUrl + " svcGroup=9000 svcType=9005 refCode=" + refCode + " packId=" + packId);
-        try {
-            JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
-            smResult = smResp != null ? smResp.toString() : "{}";
-            boolean ok = smResp != null && smResp.path("success").asBoolean(false);
-            if (ok) { trace(log, "SM SD POST OK"); }
-            else { String msg = smResp != null ? smResp.path("error").path("message").asText("?") : "?"; trace(log, "SM SD NOTOK: " + msg); smResult = "sm-failed: " + msg; }
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM lỗi: " + m.substring(0, Math.min(250, m.length())));
-            smResult = "sm-exception: " + m.substring(0, Math.min(250, m.length()));
+        JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
+        smResult = smResp != null ? smResp.toString() : "{}";
+        boolean smOk = smResp != null && smResp.path("success").asBoolean(false);
+        if (smOk) {
+            trace(log, "SM SD POST OK");
+        } else {
+            String smMsg = smResp != null ? smResp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
+            trace(log, "SM SD NOTOK: " + smMsg);
+            throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
         }
 
         long contractValue = feeContract + monthlyFee;
