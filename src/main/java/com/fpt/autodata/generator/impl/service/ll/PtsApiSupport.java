@@ -35,7 +35,12 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class PtsApiSupport {
 
-    public static final String BASE = "https://ptracking-stag.fpt.net/pts";
+    /**
+     * PTS staging chạy qua HTTP thường (cổng 80) — đúng link người dùng dùng:
+     * {@code http://ptracking-stag.fpt.net/pts/RunToRice/SignInToRice?username=...}. Cổng HTTPS (443) của máy chủ này
+     * là nginx mặc định (chứng chỉ tự ký, 504), nên KHÔNG dùng https.
+     */
+    public static final String BASE = "http://ptracking-stag.fpt.net/pts";
     static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private final Duration timeout;
@@ -45,12 +50,20 @@ public class PtsApiSupport {
         this.timeout = Duration.ofSeconds(Math.max(30, props.getApi().getTimeoutSeconds()));
     }
 
+    /** PTS là máy chủ nội bộ (172.20.18.252) — gọi thẳng, KHÔNG đi qua proxy công ty (proxy chỉ chuyển hướng sang https/503). */
+    private HttpClient.Builder clientBuilder() {
+        return HttpClient.newBuilder().connectTimeout(timeout).proxy(new java.net.ProxySelector() {
+            @Override public java.util.List<java.net.Proxy> select(URI uri) { return java.util.List.of(java.net.Proxy.NO_PROXY); }
+            @Override public void connectFailed(URI uri, java.net.SocketAddress sa, java.io.IOException ioe) { }
+        });
+    }
+
     /** Đăng nhập (hoặc tái dùng session đã cache) cho 1 tài khoản PTS — trả về chuỗi Cookie để gọi tiếp. */
     public String login(String username) {
         String cached = sessions.get(username);
         if (cached != null) return cached;
         try {
-            HttpClient client = HttpClient.newBuilder().connectTimeout(timeout)
+            HttpClient client = clientBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER).build();
             HttpRequest req = HttpRequest.newBuilder(URI.create(BASE + "/RunToRice/SignInToRice?username=" + username))
                 .timeout(timeout).header("User-Agent", "Mozilla/5.0").GET().build();
@@ -86,7 +99,7 @@ public class PtsApiSupport {
         if (p.contains("..") || p.startsWith("http")) throw new GeneratorException("Path PTS không hợp lệ: " + path);
         String url = BASE + "/" + p;
         try {
-            HttpClient client = HttpClient.newBuilder().connectTimeout(timeout)
+            HttpClient client = clientBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER).build();
             HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
                 .header("User-Agent", "Mozilla/5.0")
@@ -122,7 +135,7 @@ public class PtsApiSupport {
                 + fileName + "\"\r\nContent-Type: " + contentType + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             out.write(bytes);
             out.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-            HttpClient client = HttpClient.newBuilder().connectTimeout(timeout)
+            HttpClient client = clientBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER).build();
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
                 .header("User-Agent", "Mozilla/5.0")

@@ -171,7 +171,7 @@
     if (cached && (Date.now() - cached.fetchedAt) < TOKEN_CACHE_TTL_MS) {
       return { token: cached.token, cached: true };
     }
-    const resp = await api.generate('auth.get-cm-token', { username: email, password: DEFAULT_OTP_PASSWORD });
+    const resp = await api.generate('auth.get-cm-token-api', { username: email, password: DEFAULT_OTP_PASSWORD });
     const token = resp.result.data.cmToken;
     cmTokenCache.set(email, { token, fetchedAt: Date.now() });
     return { token, cached: false };
@@ -863,21 +863,16 @@
         serviceGroup: '13000', serviceGroupLabel: 'Tổng đài', serviceType: '13009',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [
-          { key: 'company', label: 'Company', value: 'QC' },
-          { key: 'userName', label: 'User name', value: 'qcuser' },
-          { key: 'broadcastLimit', label: 'Broadcast limit', value: '0' },
-          { key: 'doNotCall', label: 'Do not call', value: '2' },
           { key: 'portal', label: 'Portal', value: 'https://autocall.oncallcx.vn/' },
-          { key: 'password', label: 'Password', value: '' } ] },
+          { key: 'doNotCall', label: 'Do not call', value: '2' },
+          { key: 'broadcastLimit', label: 'Broadcast limit (số đường thoại)', value: '500000' } ] },
       { value: 'sm-higiocloud', label: 'FPT HI GIO CLOUD', supported: true, sdGeneric: true,
         serviceGroup: '6000', serviceGroupLabel: 'Điện toán đám mây', serviceType: '6007',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [
-          { key: 'tenantId', label: 'Loại khởi tạo *', value: '1',
+          { key: 'initType', label: 'Loại khởi tạo *', value: '1',
             hint: '1=Tạo mới | 2=Mua thêm từ tenant có sẵn | 4=Chuyển từ Trial sang Chính thức' },
           { key: 'userName', label: 'User Name *', value: 'qcuser' },
-          { key: 's3Regions', label: 'S3 Regions *', value: '1',
-            hint: '1=HCM | 2=HN | nhiều vùng: 1,2' },
           { key: 'accountName', label: 'Account name', value: '',
             hint: 'Để trống khi Tạo mới; nhập org ID khi Mua thêm/Chuyển Trial' } ] },
       { value: 'sm-hosting-email', label: 'Hosting/Email', supported: true, sdGeneric: true,
@@ -2322,7 +2317,7 @@
         if (!items.length) { s3CodesStatus.textContent = `Không có mã khảo sát "Chưa khảo sát" loại ${S3_CHANNELS.find((x) => x[0] === ch)?.[1] || ch} cho ${llOppCode}.`; return; }
         s3CodesStatus.textContent = `${items.length} mã khảo sát — mặc định tick hết, bỏ tick nếu không muốn duyệt.`;
         items.forEach((it) => {
-          const cb = UI.h('input', { type: 'checkbox', checked: true, dataset: { code: it.registrationCode } });
+          const cb = UI.h('input', { type: 'checkbox', checked: true, dataset: { code: it.registrationCode, id: String(it.id || '') } });
           s3CodesBody.appendChild(UI.h('label', { class: 'll-check' }, cb,
             UI.h('span', null, `${it.registrationCode} — ${it.finalStatusName || ''} — ${it.address || ''}`)));
         });
@@ -2334,9 +2329,14 @@
       onclick: async () => {
         s3Status.innerHTML = '';
         // Danh sách tick chọn (nếu đã load) ưu tiên hơn ô nhập tay — mỗi mã duyệt 1 lần gọi riêng.
-        const checked = [...s3CodesBody.querySelectorAll('input[type="checkbox"]:checked')].map((cb) => cb.dataset.code);
+        // Phiếu tick từ danh sách duyệt theo ID khảo sát (SM có hàng chục nghìn phiếu và ô tìm kiếm theo mã không lọc chặt →
+        // tra theo mã chỉ thấy được phiếu mới nhất); ô nhập tay vẫn dùng mã phiếu ĐK.
+        const checkedBoxes = [...s3CodesBody.querySelectorAll('input[type="checkbox"]:checked')];
         const manualCode = s3.code.value.trim();
-        const codes = checked.length ? checked : (manualCode ? [manualCode] : []);
+        const targets = checkedBoxes.length
+          ? checkedBoxes.map((cb) => ({ label: cb.dataset.code, key: cb.dataset.id || cb.dataset.code }))
+          : (manualCode ? [{ label: manualCode, key: manualCode }] : []);
+        const codes = targets.map((x) => x.label);
         const approver = s3.approver.value.trim();
         if (!codes.length || !approver) {
           s3Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' },
@@ -2348,18 +2348,19 @@
           return;
         }
         s3Button.disabled = true;
+        let s3AnyApproved = false;
         try {
           await llEnsureStep3Lookups();
           const email = toLoginEmail(approver);
           let tok;
           try { tok = (await getCachedOrFreshSmToken(email)).token; }
           catch (e) { await getCachedOrFreshToken(email, { forceRefresh: true }); tok = (await getCachedOrFreshSmToken(email)).token; }
-          for (const code of codes) {
+          for (const { label: code, key: surveyKey } of targets) {
             const line = UI.h('div', { class: 'autoflow-line' }, `⏳ Duyệt ${code}…`);
             s3Status.appendChild(line);
             try {
               const approveParams = (smToken) => ({
-                smToken, surveyCode: code,
+                smToken, surveyCode: surveyKey,
                 ftiTechFollow: approver.charAt(0).toUpperCase() + approver.slice(1),
                 portInterfaceCode: s3.port.value, cableRequestCode: s3.cableReq.value,
                 connectorStandardCode: s3.connector.value,
@@ -2382,6 +2383,7 @@
               }
               const list = resp.result.data.surveys || [];
               const ok = list.filter((x) => /Thành công|Dừng sau|Đã xử lý hoàn tất/.test(x.status)).length;
+              if (list.some((x) => /Thành công|Đã xử lý hoàn tất/.test(x.status))) s3AnyApproved = true;
               line.textContent = `${ok === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length} khảo sát Thành công`;
               if (ok !== list.length) line.classList.add('is-error');
               list.forEach((x) => s3Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') },
@@ -2395,6 +2397,8 @@
           }
         } finally {
           s3Button.disabled = false;
+          // Đã có phiếu KS Thành công → nạp lại ngay "Loại dịch vụ" ở Bước 4 theo cơ hội đang mở (không phải tra cứu lại Mã cơ hội).
+          if (s3AnyApproved && llOppCode) llS4LoadServices().catch((e) => console.warn('Bước 4 tải lại dịch vụ lỗi', e));
         }
       },
     }, '✓ Duyệt → Thành công');
@@ -4038,7 +4042,7 @@
     //   { bgdEmail, cmEmail, addLine, svcLabel }. Tái dùng generator chung:
     //   registration.approve-bms (BGĐ) · cskh.cm-execute (new-CM/DEM) · registration.approve-cm (sync).
     async function runSmAutoApprove(opportunityId, opts) {
-      const { bgdEmail, cmEmail, addLine, svcLabel } = opts;
+      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true } = opts;
 
       // ── Bước 1: BGĐ duyệt ──────────────────────────────────────────────────
       const bgdLine = addLine();
@@ -4085,17 +4089,19 @@
         return;
       }
 
-      // ── Bước 3: old-CM token để sync BMS v2 ────────────────────────────────
-      const oldCmLine = addLine();
-      oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
+      // ── Bước 3: old-CM token — bỏ qua cho SM (new-CM đã sync BMS v2 rồi) ──
       let oldCmToken = null;
-      try {
-        const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
-        oldCmToken = token;
-        oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
-      } catch (err) {
-        oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
-        oldCmLine.classList.add('is-error');
+      if (!skipOldCm) {
+        const oldCmLine = addLine();
+        oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
+        try {
+          const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
+          oldCmToken = token;
+          oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
+        } catch (err) {
+          oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
+          oldCmLine.classList.add('is-error');
+        }
       }
 
       // ── Chạy từng CMR code ─────────────────────────────────────────────────
@@ -4105,7 +4111,7 @@
         execLine.textContent = `⏳ new-CM thực hiện YCHD ${svcLabel} ${regCode}…`;
         let newCmDone = false;
         try {
-          const resp = await api.generate('cskh.cm-execute', { cmToken: newCmToken, regCode });
+          const resp = await api.generate('sm.sd.cm-execute', { cmToken: newCmToken, regCode });
           const d = resp.result.data;
           execLine.textContent = d.skipped
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
@@ -4448,7 +4454,7 @@
     const sdTechPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345855458' });
     const autoApproveSd = UI.h('input', { type: 'checkbox' });
     const sdBgdApprover = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width:160px;display:inline-block;' });
-    const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width:160px;display:inline-block;' });
+    const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
     const statusSd = UI.h('div', { class: 'gen-status' });
     function addLineSd() { const p = UI.h('p', { class: 'log-line' }); statusSd.appendChild(p); return p; }
     const sdHint = UI.h('div', { class: 'hint', style: 'margin-bottom:8px;' }, '');
@@ -4561,7 +4567,9 @@
             months: parseInt(sdMonthsInput.value, 10) || po.monthUse || 1,
             vat: parseInt(sdVatInput.value, 10) || 10,
             isAddOn: po.isAddOn || 0,
-            licenseSize: po.licenseSize || 1,
+            licenseSize: po.licenseSize || 0,
+            isLadderPrice: po.isLadderPrice || 0,
+            prepaidMonth: po.prepaidMonth || 0,
             serviceInforJson: JSON.stringify(dataValue),
             ...dataValue,
             productServicesJson: sdSelectedServices.length > 0 ? JSON.stringify(sdSelectedServices) : '',

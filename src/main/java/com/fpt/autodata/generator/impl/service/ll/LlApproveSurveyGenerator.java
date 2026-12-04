@@ -214,6 +214,12 @@ public class LlApproveSurveyGenerator implements Generator {
                 long subscriptionId = sv.path("subscriptionId").asLong(0);
                 if (subscriptionId <= 0) { // BMS trả 0 (không phải null) khi chưa tạo
                     if (partnerSub) {
+                        // PTS (TIN/PNC) bắt buộc địa chỉ có Khu vực (refLocationId > 0). Địa chỉ "Trong DC" / chưa gán chi nhánh
+                        // có refLocationId = 0 → PTS trả "Khu vực lớn hơn 0". Báo rõ thay vì để lỗi khó hiểu.
+                        if (addr.path("refLocationId").asInt(0) <= 0) {
+                            throw new GeneratorException("Địa chỉ khảo sát '" + addr.path("address").asText("") + "' không có Khu vực (refLocationId=0, "
+                                + "thường là địa chỉ Trong DC) nên không gửi được sang Partner Tracking của TIN/PNC — hãy chọn Đơn vị thuê bao = Hạ tầng FTI cho phiếu này.");
+                        }
                         Map<String, Object> b = new LinkedHashMap<>();
                         b.put("subscriptionCode", subCode);
                         b.put("surveyAppointmentDate", LocalDateTime.now().plusDays(1).format(DT));
