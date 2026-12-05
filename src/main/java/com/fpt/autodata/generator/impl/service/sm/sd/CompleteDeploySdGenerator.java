@@ -33,17 +33,27 @@ import java.util.TreeSet;
 
 /**
  * Hoàn tất phiếu triển khai SM SD (generic — dùng cho Window 365, Office 365,
- * FPT HI GIO CLOUD, Hosting/Email, SDWan, OncallCX, Tổng đài oncall, Azure, …).
+ * FPT HI GIO CLOUD, Hosting/Email, OncallCX, Tổng đài oncall, Azure, …).
  *
- * <p>Flow capture live 2026-12-05 CH00086871-KT02 (Window 365, duyvm4):
- * <ol>
- *   <li>GET /sm/v2/sd/api/deploys/{deployCode} → lấy departmentId, packages,
- *       serviceInfor.dataKeyValue, serviceGroup/serviceType, deployUser.</li>
- *   <li>POST /sm/v2/sd/api/deploys/{deployCode}/assignee — stepCode=INPROCESS,
- *       status=1, result=0 (Phân công/cập nhật thông tin triển khai).</li>
- *   <li>POST /sm/v2/sd/api/deploys/{deployCode}/complete — stepCode=COMPLETE,
- *       status=2, result=1 (Thành công), completeDate.</li>
- * </ol>
+ * <p>Flow discovered live 2026-12-05 (duyvm4) — step chain is service-type dependent:
+ * <ul>
+ *   <li><b>2-step services</b> (2001 Azure, 2002 Office 365, 2003 Windows 365, 6002 Hosting/Email):
+ *       assignee(status=1) → complete(status=2). CompleteDate required.</li>
+ *   <li><b>3-step services</b> (6007 FPT HI GIO CLOUD):
+ *       assignee(status=2, no completeDate) → config(doneConfig=true, no adminPassword, initializeType=2) →
+ *       complete(status=4, no completeDate).</li>
+ *   <li><b>4-step services</b> (13007 OncallCX, 13002 Tổng đài oncall):
+ *       assignee(status=1) → config(doneConfig=true, adminPassword, initializeType=1) →
+ *       send-for-acceptance({deployId, deployCode, updateBy}) → complete(status=4, completeDate required).</li>
+ * </ul>
+ * Endpoints (all under /sm/v2/sd/api):
+ * <ul>
+ *   <li>GET  /deploys/{deployCode}                   → lấy chi tiết (id, deployStatus, serviceGroup/Type, deployUser).</li>
+ *   <li>POST /deploys/{deployCode}/assignee          → Phân công/cập nhật thông tin triển khai.</li>
+ *   <li>POST /deploys/{deployCode}/config            → Cấu hình (3-step/4-step services).</li>
+ *   <li>POST /deploys/{deployCode}/send-for-acceptance → Gửi nghiệm thu (4-step services only).</li>
+ *   <li>POST /deploys/{deployCode}/complete          → Hoàn thành.</li>
+ * </ul>
  * Sau khi complete, BMS nhận phiếu đã hoàn tất, HĐ chuyển sang Active.
  */
 @Component
@@ -69,6 +79,35 @@ public class CompleteDeploySdGenerator implements Generator {
         SERVICE_PARAMS_BY_TYPE.put(5003, Arrays.asList("domain", "customerID", "company", "userName"));
         SERVICE_PARAMS_BY_TYPE.put(13007, Arrays.asList("emailServer", "configDate", "domain", "channelModem", "oncallCXCluster", "voiceMailStogeTime", "initType", "password", "tanentId", "recodingFileStogeTime", "crmDomainType", "crmDomain", "company", "userName"));
         SERVICE_PARAMS_BY_TYPE.put(13002, Arrays.asList("emailServer", "configDate", "domain", "channelModem", "oncallCluster", "voiceMailStogeTime", "initType", "password", "tanentId", "recodingFileStogeTime", "crmDomainType", "crmDomain", "company", "userName"));
+    }
+
+    /** serviceType → flow definition (how many steps + which status codes).
+     *  Discovered via Playwright trace 2026-12-05 on FTMS stag UI. */
+    private static boolean hasConfigStep(int serviceType) {
+        return serviceType == 6007 || serviceType == 13007 || serviceType == 13002;
+    }
+    private static boolean hasSendForAcceptanceStep(int serviceType) {
+        return serviceType == 13007 || serviceType == 13002;
+    }
+    /** Config step requires admin password (OncallCX / Tổng đài). HI GIO không cần. */
+    private static boolean configNeedsAdminPassword(int serviceType) {
+        return serviceType == 13007 || serviceType == 13002;
+    }
+    /** initializeType value cho POST /config (QA mode = manual). */
+    private static int configInitializeType(int serviceType) {
+        return serviceType == 6007 ? 2 : 1;
+    }
+    /** Status gửi trong body assignee (sau Phân công step). HI GIO jump thẳng lên 2. */
+    private static int assigneeStatus(int serviceType) {
+        return serviceType == 6007 ? 2 : 1;
+    }
+    /** Status gửi trong body complete step. Multi-step services dùng 4; 2-step services dùng 2. */
+    private static int completeStatus(int serviceType) {
+        return hasConfigStep(serviceType) ? 4 : 2;
+    }
+    /** completeDate có cần gửi trong body complete không. HI GIO không cần. */
+    private static boolean completeNeedsCompleteDate(int serviceType) {
+        return serviceType != 6007;
     }
 
     @Override public String type()        { return "sm.sd.complete-deploy"; }
@@ -193,6 +232,7 @@ public class CompleteDeploySdGenerator implements Generator {
             throw new GeneratorException("Không lấy được chi tiết triển khai " + deployCode);
         JsonNode data = detailResp.path("data");
 
+        long   deployId     = data.path("id").asLong(0);
         int    deployStatus = data.path("deployStatus").asInt(-1);
         int    currentResult = data.path("result").asInt(0);
         String deployUser   = data.path("deployUser").asText("");
@@ -202,7 +242,9 @@ public class CompleteDeploySdGenerator implements Generator {
         int    serviceType  = contractInfo.path("serviceType").asInt(0);
         String contractCode = contractInfo.path("contractCode").asText("");
         String subContractCode = contractInfo.path("subcontractCode").asText("");
-        int    isInputCompleteDate = data.path("isInputCompleteDate").asInt(1);
+        // isInputCompleteDate: 1 cho services có completeDate; null/0 cho HI GIO.
+        int    isInputCompleteDate = completeNeedsCompleteDate(serviceType)
+                ? data.path("isInputCompleteDate").asInt(1) : 0;
 
         String userAction = !userActionIn.isBlank() ? userActionIn
                 : (deployUser != null && !deployUser.isBlank() ? deployUser : usernameFromToken(smToken));
@@ -213,9 +255,13 @@ public class CompleteDeploySdGenerator implements Generator {
                 + " dept=" + departmentId + " svcGroup=" + serviceGroup + " svcType=" + serviceType
                 + " HĐ=" + contractCode + " PL=" + subContractCode);
 
-        // Skip nếu đã Hoàn tất rồi. deployStatus: 0=NEW, 1=INPROCESS, 2=COMPLETE, 6=SYNCED_BMS.
-        if (deployStatus >= 2) {
-            trace(log, "Phiếu đã ở trạng thái COMPLETE (deployStatus=2, result=" + currentResult + ") — bỏ qua");
+        // Skip nếu đã Hoàn tất rồi. deployStatus:
+        //  0=NEW, 1=INPROCESS/Phân công done (OncallCX), 2=Cấu hình done (hoặc Complete của 2-step),
+        //  3=Gửi nghiệm thu done (OncallCX), 4=COMPLETE (multi-step), 6=SYNCED_BMS.
+        int finalStatus = completeStatus(serviceType);
+        if (deployStatus >= finalStatus) {
+            trace(log, "Phiếu đã Hoàn thành (deployStatus=" + deployStatus + " >= finalStatus=" + finalStatus
+                    + ", result=" + currentResult + ") — bỏ qua");
             return GenerationResult.builder(type())
                     .put("deployCode", deployCode).put("skipped", true)
                     .put("contractNo", contractCode).put("subContractNo", subContractCode)
@@ -271,27 +317,71 @@ public class CompleteDeploySdGenerator implements Generator {
         ObjectNode serviceInforOut = buildServiceInfor(data.path("serviceParams"), autoFill, serviceType);
 
         String nowIso = LocalDateTime.now(ZoneOffset.UTC).format(ISO_TS);
+        int assigneeTargetStatus = assigneeStatus(serviceType);
+        List<String> stepsRun = new ArrayList<>();
 
-        // ── Step 2: POST /assignee (nếu chưa INPROCESS) ──────────────────────
-        if (deployStatus != 1) {
-            ObjectNode assigneeDeploy = baseDeployNode(deployCode, "INPROCESS", 1, 0, nowIso, userAction,
-                    note, serviceGroup, serviceType, departmentId, isInputCompleteDate, null);
-            ObjectNode assigneeBody = buildFullBody(assigneeDeploy, serviceInforOut, phoneAttachesOut, packagesOut, productServicesOut, materialsOut);
+        // ── Step 1: POST /assignee (Phân công) ───────────────────────────────
+        // Done when deployStatus >= assigneeTargetStatus (OncallCX=1, HI GIO/6007=2).
+        if (deployStatus < assigneeTargetStatus) {
+            ObjectNode assigneeDeploy = baseDeployNode(deployCode, "INPROCESS", assigneeTargetStatus, 0, nowIso,
+                    userAction, note, serviceGroup, serviceType, departmentId, isInputCompleteDate, null);
+            ObjectNode assigneeBody = buildFullBody(assigneeDeploy, serviceInforOut, phoneAttachesOut,
+                    packagesOut, productServicesOut, materialsOut);
             String assigneeUrl = SM_SD_BASE + "/deploys/" + deployCode + "/assignee";
-            trace(log, "POST " + assigneeUrl);
-            postJson(client, assigneeUrl, smToken, toJson(assigneeBody), log);
+            trace(log, "POST " + assigneeUrl + " status=" + assigneeTargetStatus);
+            JsonNode r = postJson(client, assigneeUrl, smToken, toJson(assigneeBody), log);
+            if (r == null || !r.path("success").asBoolean(false))
+                throw new GeneratorException("Phân công lỗi: " + (r != null ? r.path("error").toString() : "?"));
+            stepsRun.add("assignee");
         } else {
-            trace(log, "deployStatus=1 (INPROCESS) — bỏ qua assignee");
+            trace(log, "deployStatus=" + deployStatus + " >= " + assigneeTargetStatus + " — bỏ qua assignee");
         }
 
-        // ── Step 3: POST /complete ────────────────────────────────────────────
-        ObjectNode completeDeploy = baseDeployNode(deployCode, "COMPLETE", 2, result, nowIso, userAction,
-                note, serviceGroup, serviceType, departmentId, isInputCompleteDate, completeDate);
-        ObjectNode completeBody = buildFullBody(completeDeploy, serviceInforOut, phoneAttachesOut, packagesOut, productServicesOut, materialsOut);
+        // ── Step 2: POST /config (Cấu hình) — chỉ cho HI GIO/OncallCX/Tổng đài ──
+        if (hasConfigStep(serviceType) && deployStatus < 2) {
+            ObjectNode cfg = MAPPER.createObjectNode();
+            cfg.put("deployId", deployId);
+            cfg.put("deployCode", deployCode);
+            cfg.put("deployStatus", 2);
+            cfg.put("serviceGroup", serviceGroup);
+            cfg.put("serviceType", serviceType);
+            cfg.put("userAction", userAction);
+            if (configNeedsAdminPassword(serviceType)) cfg.put("adminPassword", svcPassword);
+            cfg.put("doneConfig", true);  // Manual mode: skip auto-config attempt, mark done.
+            cfg.put("initializeType", configInitializeType(serviceType));
+            String cfgUrl = SM_SD_BASE + "/deploys/" + deployCode + "/config";
+            trace(log, "POST " + cfgUrl + " body=" + toJson(cfg));
+            JsonNode r = postJson(client, cfgUrl, smToken, toJson(cfg), log);
+            if (r == null || !r.path("success").asBoolean(false))
+                throw new GeneratorException("Cấu hình lỗi: " + (r != null ? r.path("error").toString() : "?"));
+            stepsRun.add("config");
+        }
+
+        // ── Step 3: POST /send-for-acceptance (Gửi nghiệm thu) — chỉ cho OncallCX/Tổng đài ──
+        if (hasSendForAcceptanceStep(serviceType) && deployStatus < 3) {
+            ObjectNode sfa = MAPPER.createObjectNode();
+            sfa.put("deployId", deployId);
+            sfa.put("deployCode", deployCode);
+            sfa.put("updateBy", userAction);
+            String sfaUrl = SM_SD_BASE + "/deploys/" + deployCode + "/send-for-acceptance";
+            trace(log, "POST " + sfaUrl);
+            JsonNode r = postJson(client, sfaUrl, smToken, toJson(sfa), log);
+            if (r == null || !r.path("success").asBoolean(false))
+                throw new GeneratorException("Gửi nghiệm thu lỗi: " + (r != null ? r.path("error").toString() : "?"));
+            stepsRun.add("send-for-acceptance");
+        }
+
+        // ── Step 4: POST /complete (Hoàn thành) ──────────────────────────────
+        int completeFinalStatus = completeStatus(serviceType);
+        String effectiveCompleteDate = completeNeedsCompleteDate(serviceType) ? completeDate : null;
+        ObjectNode completeDeploy = baseDeployNode(deployCode, "COMPLETE", completeFinalStatus, result, nowIso,
+                userAction, note, serviceGroup, serviceType, departmentId, isInputCompleteDate, effectiveCompleteDate);
+        ObjectNode completeBody = buildFullBody(completeDeploy, serviceInforOut, phoneAttachesOut, packagesOut,
+                productServicesOut, materialsOut);
         String completeUrl = SM_SD_BASE + "/deploys/" + deployCode + "/complete";
-        trace(log, "POST " + completeUrl + " result=" + result + " completeDate=" + completeDate);
+        trace(log, "POST " + completeUrl + " status=" + completeFinalStatus + " result=" + result
+                + " completeDate=" + effectiveCompleteDate);
         String completeBodyStr = toJson(completeBody);
-        // Write full body to tmp file for debugging
         try {
             java.nio.file.Files.writeString(java.nio.file.Path.of("/tmp/sm_complete_body_" + deployCode + ".json"), completeBodyStr);
         } catch (Exception ignored) {}
@@ -304,13 +394,15 @@ public class CompleteDeploySdGenerator implements Generator {
             trace(log, "complete fail detail: " + errFull.substring(0, Math.min(500, errFull.length())));
             throw new GeneratorException("Hoàn tất triển khai lỗi: " + msg + " | " + errFull.substring(0, Math.min(300, errFull.length())));
         }
-        trace(log, "Hoàn tất triển khai OK");
+        stepsRun.add("complete");
+        trace(log, "Hoàn tất triển khai OK — steps=" + stepsRun);
 
         return GenerationResult.builder(type())
                 .put("deployCode", deployCode).put("skipped", false)
                 .put("contractNo", contractCode).put("subContractNo", subContractCode)
                 .put("result", result).put("resultName", result == 1 ? "Thành công" : "Thất bại")
                 .put("completeDate", completeDate)
+                .put("steps", String.join(",", stepsRun))
                 .log(log).durationMs(System.currentTimeMillis() - t0).build();
     }
 
@@ -331,7 +423,9 @@ public class CompleteDeploySdGenerator implements Generator {
         d.put("serviceGroup", serviceGroup);
         d.put("serviceType", serviceType);
         if (completeDate != null) d.put("completeDate", completeDate);
-        d.put("isInputCompleteDate", isInputCompleteDate);
+        // isInputCompleteDate: 0 == null-ish (HI GIO), 1 == set (services có completeDate).
+        if (isInputCompleteDate <= 0) d.putNull("isInputCompleteDate");
+        else d.put("isInputCompleteDate", isInputCompleteDate);
         d.put("departmentId", departmentId);
         d.put("userAction", userAction);
         d.put("attachFile", "[]");
