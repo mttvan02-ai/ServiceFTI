@@ -36,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class PtsApiSupport {
 
-    public static final String BASE = "https://ptracking-stag.fpt.net/pts";
+    public static final String BASE = "http://ptracking-stag.fpt.net/pts"; // PTS staging chạy HTTP (https: chứng chỉ tự ký + nginx 504)
     public static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private final Duration timeout;

@@ -1031,6 +1031,69 @@
     const llExecutiveSelect = UI.h('select', { class: 'app-select' });
     const llDescInput = UI.h('textarea', { class: 'app-input', rows: 3, maxlength: 200 });
     const llSurveyStatus = UI.h('div', { class: 'autoflow-status' });
+    // ── Thanh tiến trình theo bước: chip = giai đoạn; bấm chip để chọn "làm tới đâu" (giai đoạn cuối sẽ chạy).
+    // mark(key, 'run'|'ok'|'err'|'skip') tô trạng thái khi chạy. selectEl (nếu có) giữ value để code cũ đọc như trước.
+    function llStageBar(stages, { selectEl = null, selectable = true, initial } = {}) {
+      const el = UI.h('div', { class: 'll-stagebar' + (selectable ? ' is-selectable' : '') });
+      const hint = UI.h('div', { class: 'll-stagebar-hint' });
+      const chips = new Map();
+      let stop = initial ?? (selectEl ? selectEl.value : stages[stages.length - 1].key);
+      const idx = (k) => stages.findIndex((x) => x.key === k);
+      function paint() {
+        const si = idx(stop);
+        stages.forEach((st, i) => {
+          const c = chips.get(st.key);
+          c.classList.toggle('is-off', selectable && !st.alt && i > si && !(stages[si] && stages[si].alt && i < si));
+          c.classList.toggle('is-stop', selectable && st.key === stop);
+        });
+        if (selectable) {
+          const st = stages[si];
+          const lastMain = stages.map((x) => !x.alt).lastIndexOf(true);
+          hint.textContent = st ? (st.alt ? `Chạy tới: ${st.label}` : `Chạy tới: ${st.label}${si < lastMain ? ' — dừng ở đây' : ' — chạy hết'}`) : '';
+        }
+      }
+      stages.forEach((st, i) => {
+        const c = UI.h('button', { type: 'button', class: 'll-stage' + (st.alt ? ' is-alt' : ''), title: st.title || st.label },
+          UI.h('span', { class: 'll-stage-dot' }, String(i + 1)), UI.h('span', { class: 'll-stage-lbl' }, st.label));
+        if (selectable) c.onclick = () => { stop = st.key; if (selectEl) selectEl.value = st.key; paint(); };
+        else c.disabled = true;
+        chips.set(st.key, c); el.appendChild(c);
+        if (i < stages.length - 1 && !stages[i + 1].alt) el.appendChild(UI.h('span', { class: 'll-stage-sep' }));
+      });
+      if (selectEl) selectEl.addEventListener('change', () => { stop = selectEl.value; paint(); });
+      paint();
+      const api_ = {
+        el: UI.h('div', { class: 'll-stagewrap' }, el, hint),
+        stop: () => stop,
+        upTo: () => { const st = stages[idx(stop)]; return st && st.alt ? stages.filter((x) => !x.alt).map((x) => x.key) : stages.slice(0, idx(stop) + 1).map((x) => x.key); },
+        reset: () => chips.forEach((c) => c.classList.remove('is-run', 'is-ok', 'is-err', 'is-skip')),
+        mark: (k, state) => { const c = chips.get(k); if (!c) return; c.classList.remove('is-run', 'is-ok', 'is-err', 'is-skip'); if (state) c.classList.add('is-' + state); },
+        markMany: (keys, state) => keys.forEach((k) => api_.mark(k, state)),
+      };
+      return api_;
+    }
+    // Thanh tổng các bước của luồng LL (đầu trang): trạng thái từng Bước trong phiên này, bấm để cuộn tới bước.
+    const llPipe = (() => {
+      const steps = [['b1', 'B1 · Yêu cầu KS'], ['b2', 'B2 · Phiếu KS'], ['b3', 'B3 · Duyệt KS'], ['b4', 'B4 · HĐ/PL'], ['b5', 'B5 · Triển khai']];
+      const targets = {};
+      const bar = llStageBar(steps.map(([key, label]) => ({ key, label })), { selectable: false });
+      bar.el.classList.add('ll-pipe');
+      steps.forEach(([k]) => {
+        const chip = bar.el.querySelectorAll('.ll-stage')[steps.findIndex((x) => x[0] === k)];
+        chip.disabled = false;
+        chip.onclick = () => targets[k] && targets[k].scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return { el: UI.h('div', { class: 'gen-body ll-pipe-wrap' }, UI.h('div', { class: 'll-panel-title' }, 'TIẾN TRÌNH LUỒNG KÊNH TRUYỀN'), bar.el),
+        mark: bar.mark, target: (k, node) => { targets[k] = node; } };
+    })();
+    const LL_UNIT_NAMES = { 611: 'Hạ tầng FTI', 602: 'TIN', 603: 'PNC', 604: 'ISP Khác', 511: 'Hạ tầng FTI', 502: 'TIN', 503: 'PNC', 504: 'ISP Khác', 509: 'TIN/PNC' };
+    const LL_CH_NAMES = { 6100: 'ONNET', 6101: 'OFFNET qua FPT', 6102: 'OFFNET không qua FPT' };
+    const llUnitLabel = (x) => (x.channelType || x.unit) ? `[${LL_CH_NAMES[x.channelType] || x.channelType || ''}${x.unit ? ' · ' + (LL_UNIT_NAMES[x.unit] || x.unit) : ''}] ` : '';
+    // Loại dịch vụ / kênh mà Bước 5 (triển khai) CHƯA hỗ trợ — khảo sát + HĐ/PL vẫn chạy bình thường.
+    const LL_DEPLOY_UNSUPPORTED_TYPES = { 11016: 'FTTH (chỉ OFFNET/ISP Khác — cần BMO)', 11018: 'SDwan + FTTH (chỉ OFFNET/ISP Khác — cần BMO)',
+      11020: 'SDWAN40 gói (đối tác optimal-assign)', 11021: 'SDWAN70 gói (đối tác optimal-assign)', 11022: 'SDWAN120 gói (đối tác optimal-assign)', 11023: 'SDWAN200 gói (đối tác optimal-assign)' };
+
+    const llS1Bar = llStageBar([{ key: 'login', label: 'Đăng nhập Sale (BMS)' }, { key: 'work', label: 'Tạo công việc "Yêu cầu khảo sát"' }, { key: 'next', label: 'Điền sẵn workId sang Bước 2' }], { selectable: false });
     const llSurveyBody = UI.h('div', { class: 'gen-body' },
       UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 1'),
       UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Yêu cầu khảo sát (BMS)'),
@@ -1041,6 +1104,7 @@
         field('Độ ưu tiên', llPrioritySelect),
         field('Người thực hiện', llExecutiveSelect, 'thành viên AM/position 1-2 của cơ hội')),
       field('Mô tả', llDescInput),
+      llS1Bar.el,
       llSurveyStatus);
     function renderLlExecutives() {
       llExecutiveSelect.innerHTML = '';
@@ -1070,7 +1134,14 @@
           line.classList.add('is-error');
           return;
         }
+        // Chặn gọi trùng: dịch vụ đã tạo công việc KS trong phiên này → không gọi BMS lần 2 (BMS báo "đã được tạo công việc").
+        if (sv.b1WorkId) {
+          line.textContent = `✓ Dịch vụ này đã tạo công việc khảo sát (workId=${sv.b1WorkId}) — không tạo lại, làm tiếp Bước 2.`;
+          llS2WorkIdInput.value = sv.b1WorkId; prepareLlStep2();
+          return;
+        }
         submitLlSurveyButton.disabled = true;
+        llS1Bar.reset(); llS1Bar.mark('login', 'run'); llPipe.mark('b1', 'run');
         line.textContent = `⏳ Đăng nhập ${saleEmail} & tạo yêu cầu khảo sát…`;
         const params = (token) => ({
           bearerToken: token, opportunityId: llOppCode,
@@ -1092,7 +1163,9 @@
           }
           const d = resp.result.data;
           line.textContent = `✓ Đã tạo yêu cầu khảo sát — workId=${d.workId ?? '?'} → điền tiếp Bước 2 bên dưới`;
-          if (d.workId) llS2WorkIdInput.value = d.workId;
+          llS1Bar.markMany(['login', 'work'], 'ok');
+          if (d.workId) { llS2WorkIdInput.value = d.workId; llS1Bar.mark('next', 'ok'); sv.b1WorkId = d.workId; }
+          llPipe.mark('b1', 'ok');
           prepareLlStep2();
           if (d.redirectUrl) {
             llSurveyStatus.appendChild(UI.h('div', { class: 'autoflow-line' },
@@ -1102,6 +1175,7 @@
         } catch (err) {
           line.textContent = '✗ Tạo yêu cầu khảo sát lỗi: ' + (err.message || err);
           line.classList.add('is-error');
+          llS1Bar.mark('work', 'err'); llPipe.mark('b1', 'err');
         } finally {
           submitLlSurveyButton.disabled = false;
         }
@@ -1376,12 +1450,17 @@
     // "Tất cả": 1 dòng cho MỖI loại khảo sát đang được phép ở dropdown (list đã tự áp rule
     // BR01-06 qua llApplyServiceRules — không cần lặp lại ràng buộc theo dịch vụ ở đây).
     function llChannelVariants() {
-      if (a.channelTypeCode.value !== 'ALL') {
-        return [{ code: Number(a.channelTypeCode.value), hire: llIsOffnet() ? a.hirePartnerCode.value : null }];
+      const v = a.channelTypeCode.value;
+      if (v !== 'ALL' && v !== 'ALL5') {
+        return [{ code: Number(v), hire: llIsOffnet() ? a.hirePartnerCode.value : null }];
       }
-      return [...a.channelTypeCode.options]
-        .filter((o) => o.value && o.value !== 'ALL')
+      const base = [...a.channelTypeCode.options]
+        .filter((o) => o.value && o.value !== 'ALL' && o.value !== 'ALL5')
         .map((o) => ({ code: Number(o.value), hire: llDefaultHireFor(o.value) }));
+      if (v === 'ALL') return base;
+      const on = base.filter((x) => String(x.code) === LL_CH.ONNET);
+      const off = base.filter((x) => String(x.code) !== LL_CH.ONNET);
+      return [...on, ...on.map((x) => ({ ...x })), ...on.map((x) => ({ ...x })), ...off];
     }
     // Tab "Tất cả": luôn sinh đủ loại khảo sát cho 1 kind cụ thể (không phụ thuộc lựa chọn dropdown,
     // dropdown bị ẩn ở mode này) — dùng llAllowForKind để tôn trọng BR01-06.
@@ -1421,6 +1500,11 @@
         // FTTH/SDwan+FTTH luôn 2 OFFNET ở cả 3 loại địa chỉ → All = 2 phiếu; còn lại theo allow ở
         // trên: Trong nước 3 / Quốc tế 2 / Trong DC 2).
         if (ch.length > 1) a.channelTypeCode.appendChild(UI.h('option', { value: 'ALL' }, `Tất cả (${ch.length} loại)`));
+        // "5 phương án": 3 địa chỉ ONNET (Bước 3 xoay vòng đơn vị Hạ tầng FTI → TIN → PNC) + mỗi loại OFFNET được phép.
+        // Chỉ khi dịch vụ cho ONNET tự do (SD-WAN gói khoá ONNET + tự gán TIN/PNC; FTTH chỉ OFFNET → không có).
+        if (cons === 'free' && ch.some((c) => String(c.code) === LL_CH.ONNET)) {
+          a.channelTypeCode.appendChild(UI.h('option', { value: 'ALL5' }, `5 phương án (3 ONNET: Hạ tầng FTI/TIN/PNC + ${ch.length - 1} OFFNET)`));
+        }
         // Mặc định chọn "Tất cả" khi có (user chốt) — chỉ ONNET khi không có All (vd SDwan40-200).
         if (!a.channelTypeCode.dataset.touched) {
           if (ch.length > 1) a.channelTypeCode.value = 'ALL';
@@ -1795,6 +1879,8 @@
     }
     llRenderRows();
 
+    const llS2Bar = llStageBar([{ key: 'check', label: 'Kiểm tra thông tin + địa chỉ' }, { key: 'create', label: 'Tạo phiếu yêu cầu khảo sát (SM)' }, { key: 'next', label: 'Điền sẵn Mã phiếu sang Bước 3' }], { selectable: false });
+    const llS2Used = new Map(); // workId → mã phiếu đã tạo (chặn tạo trùng trong phiên)
     const llS2SubmitButton = UI.h('button', {
       class: 'btn-generate', type: 'button',
       onclick: async () => {
@@ -1807,8 +1893,13 @@
         if (!llS2RegionSelect.value) miss.push('Vùng');
         if (!llS2EmailsInput.value.trim()) miss.push('Email nắm thông tin');
         if (!llRows.length) miss.push('ít nhất 1 địa chỉ khảo sát');
-        if (miss.length) { line.textContent = '✗ Thiếu: ' + miss.join(', '); line.classList.add('is-error'); return; }
+        if (miss.length) { line.textContent = '✗ Thiếu: ' + miss.join(', '); line.classList.add('is-error'); llS2Bar.reset(); llS2Bar.mark('check', 'err'); return; }
+        if (llS2Used.has(String(workId))) {
+          line.textContent = `✗ workId ${workId} đã tạo phiếu khảo sát ${llS2Used.get(String(workId))} — không tạo trùng. Chọn dịch vụ khác / chạy Bước 1 trước.`;
+          line.classList.add('is-error'); return;
+        }
         llS2SubmitButton.disabled = true;
+        llS2Bar.reset(); llS2Bar.mark('check', 'ok'); llS2Bar.mark('create', 'run'); llPipe.mark('b2', 'run');
         line.textContent = `⏳ Tạo phiếu yêu cầu khảo sát cho workId ${workId}…`;
         try {
           const resp = await api.generate('ll.create-survey-request', {
@@ -1821,12 +1912,15 @@
           });
           const d = resp.result.data;
           line.textContent = `✓ Tạo phiếu khảo sát ${d.registrationCode || ''} thành công (workId ${workId}).`;
+          llS2Used.set(String(workId), d.registrationCode || '?');
+          llS2Bar.mark('create', 'ok'); if (d.registrationCode) llS2Bar.mark('next', 'ok'); llPipe.mark('b2', 'ok');
           if (d.registrationCode) { s3.code.value = d.registrationCode; llEnsureStep3Lookups().catch(() => {}); }
           // Phiếu đã tạo → dọn danh sách địa chỉ để phiếu sau không gửi kèm dòng cũ.
           llRows.length = 0; llRenderRows();
         } catch (err) {
           line.textContent = '✗ Tạo phiếu khảo sát thất bại: ' + (err.message || err);
           line.classList.add('is-error');
+          llS2Bar.mark('create', 'err'); llPipe.mark('b2', 'err');
         } finally {
           llS2SubmitButton.disabled = false;
         }
@@ -2006,7 +2100,8 @@
         llS4.service.innerHTML = '';
         if (!llS4Services.size) { llS4.service.appendChild(opt('', '— không còn dịch vụ KS Thành công nào chưa tạo HĐ/PL —')); llS4RenderDeploy(null); llS4Info.textContent = ''; return; }
         llS4.service.appendChild(opt('', '— chọn loại dịch vụ —'));
-        [...llS4Services].forEach(([v, s]) => llS4.service.appendChild(opt(v, `${s.name} (${s.okRows.length} địa chỉ KS Thành công)`)));
+        [...llS4Services].forEach(([v, s]) => llS4.service.appendChild(opt(v, `${s.name} (${s.okRows.length} địa chỉ KS Thành công)`
+          + (LL_DEPLOY_UNSUPPORTED_TYPES[s.serviceType] ? ' — ⛔ Bước 5 triển khai chưa hỗ trợ' : ''))));
         llS4Info.textContent = `${llS4Services.size} dịch vụ đã có phiếu KS cuối cùng Thành công.`;
       } catch (err) { llS4.service.innerHTML = ''; llS4.service.appendChild(opt('', '✗ Tải dịch vụ lỗi')); llS4Info.textContent = '✗ ' + (err.message || err); }
     }
@@ -2029,26 +2124,31 @@
       bgd: UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 180px; display: inline-block;' }),
       cm: UI.h('input', { class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 180px; display: inline-block;' }),
     };
-    async function llRunAutoApprove(opportunityId) {
+    async function llRunAutoApprove(opportunityId, { stopAfterBgd = false } = {}) {
       const bgdEmail = toLoginEmail(llAuto.bgd.value.trim());
       const cmEmail = toLoginEmail(llAuto.cm.value.trim());
-      if (!bgdEmail || !cmEmail) { llS4Line('✗ Cần tài khoản BGĐ duyệt và CM duyệt.', true); return; }
+      if (!bgdEmail || !cmEmail) { llS4Line('✗ Cần tài khoản BGĐ duyệt và CM duyệt.', true); llS4Bar.mark('bgd', 'err'); return false; }
+      llS4Bar.mark('bgd', 'run');
       const bgdLine = llS4Line(`⏳ Đăng nhập BGĐ (${bgdEmail})…`);
       let bgdToken;
       try { bgdToken = (await getCachedOrFreshToken(bgdEmail)).token; bgdLine.textContent = `✓ Đăng nhập BGĐ thành công (${bgdEmail})`; }
-      catch (err) { bgdLine.textContent = '✗ Đăng nhập BGĐ lỗi: ' + (err.message || err); bgdLine.classList.add('is-error'); return; }
+      catch (err) { bgdLine.textContent = '✗ Đăng nhập BGĐ lỗi: ' + (err.message || err); bgdLine.classList.add('is-error'); llS4Bar.mark('bgd', 'err'); return false; }
       let regCodes = [];
       const apLine = llS4Line('⏳ Đang duyệt HĐ/PL bên BMS…');
       try {
         const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
         regCodes = resp.result.data.regCodes || [];
         apLine.textContent = `✓ BMS duyệt xong — CMR: ${regCodes.join(', ') || '(không có)'}`;
-      } catch (err) { apLine.textContent = '✗ Duyệt BMS lỗi: ' + (err.message || err); apLine.classList.add('is-error'); return; }
-      if (!regCodes.length) { llS4Line('⚠ Không tìm được Mã YC (CMR code) nào — dừng ở đây', true); return; }
+      } catch (err) { apLine.textContent = '✗ Duyệt BMS lỗi: ' + (err.message || err); apLine.classList.add('is-error'); llS4Bar.mark('bgd', 'err'); return false; }
+      if (!regCodes.length) { llS4Line('⚠ Không tìm được Mã YC (CMR code) nào — dừng ở đây', true); llS4Bar.mark('bgd', 'err'); return false; }
+      llS4Bar.mark('bgd', 'ok');
+      if (stopAfterBgd) { llS4Line('■ Dừng sau BGĐ duyệt (theo thanh "Chạy tới").'); return true; }
+      llS4Bar.mark('cm', 'run');
+      let cmOk = true;
       const cmLine = llS4Line(`⏳ Lấy new-CM token (${cmEmail})…`);
       let cmToken;
       try { cmToken = (await getCachedOrFreshNewCmToken(cmEmail)).token; cmLine.textContent = `✓ new-CM token OK (${cmEmail})`; }
-      catch (err) { cmLine.textContent = '✗ Lấy new-CM token lỗi: ' + (err.message || err); cmLine.classList.add('is-error'); return; }
+      catch (err) { cmLine.textContent = '✗ Lấy new-CM token lỗi: ' + (err.message || err); cmLine.classList.add('is-error'); llS4Bar.mark('cm', 'err'); return false; }
       let oldCmToken = null;
       const oldLine = llS4Line(`⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`);
       try { oldCmToken = (await getCachedOrFreshCmToken(cmEmail)).token; oldLine.textContent = `✓ old-CM token OK (${cmEmail})`; }
@@ -2062,9 +2162,10 @@
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'})`
             : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
           newCmDone = true;
-          llS5AddCode(d.subContractNo || d.contractNo);
+          // SM lưu appendixContractNo riêng (vd HNLL38265) ≠ số PL bên CM (HNLC01907-001) → điền số HĐ (contractNo khớp SM).
+          llS5AddCode(d.contractNo || d.subContractNo);
         } catch (err) {
-          line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err); line.classList.add('is-error');
+          line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err); line.classList.add('is-error'); cmOk = false;
           llS4Line('→ Record CHƯA bị khóa. Duyệt DEM tay trên new-CM rồi chạy lại.', false);
         }
         if (newCmDone && oldCmToken) {
@@ -2077,8 +2178,23 @@
           } catch (err) { syncLine.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (err.message || err); syncLine.classList.add('is-error'); }
         }
       }
+      llS4Bar.mark('cm', cmOk ? 'ok' : 'err');
+      return cmOk;
     }
 
+    // Làm tiếp cho YC đã gửi trước đó (vd lần trước dừng ở "Gửi YC"): BGĐ duyệt (+ CM nếu thanh chọn tới CM).
+    const llS4Resume = UI.h('button', {
+      class: 'btn-generate ll-add-btn', type: 'button', style: 'margin-top:8px',
+      onclick: async () => {
+        if (!llOppCode) { llS4Line('✗ Tra cứu Mã cơ hội trước.', true); return; }
+        llS4Resume.disabled = true; llS4Submit.disabled = true;
+        llS4Status.innerHTML = ''; llS4Bar.reset(); llS4Bar.markMany(['draft', 'charge', 'submit'], 'ok'); llPipe.mark('b4', 'run');
+        try {
+          const ok = await llRunAutoApprove(llOppCode, { stopAfterBgd: llS4Bar.stop() === 'bgd' });
+          llPipe.mark('b4', ok ? 'ok' : 'err');
+        } finally { llS4Resume.disabled = false; llS4Submit.disabled = false; }
+      },
+    }, '↻ Tiếp tục: BGĐ + CM duyệt các YC HĐ/PL đã gửi của cơ hội');
     // --- Tạo YCHD/PL: lưu nháp (đặt contractValue) → lưu cước chi tiết → gửi chính thức ---
     const llS4Submit = UI.h('button', {
       class: 'btn-generate', type: 'button',
@@ -2097,6 +2213,9 @@
         if (!(Number(llS4.months.value) > 0)) { llS4Line(`✗ Nhập "${llS4MonthsLbl.textContent}" lớn hơn 0 (BMS bắt buộc).`, true); return; }
         const refCode = `${llOppCode}_${svc.registrationId}`;
         llS4Submit.disabled = true;
+        const stop4 = llS4Bar.stop();
+        llS4Bar.reset(); llPipe.mark('b4', 'run');
+        let cur4 = 'draft';
         try {
           const { token } = await getCachedOrFreshToken(llSaleEmail());
           const common = {
@@ -2109,8 +2228,12 @@
             techContactsJson: JSON.stringify(llTechGrp.values().filter((c) => Object.values(c).some(Boolean))),
           };
           const l1 = llS4Line('⏳ [1/3] Lưu nháp yêu cầu (đặt giá trị HĐ/PL)…');
+          llS4Bar.mark('draft', 'run');
           await api.generate('ll.insert-bms-registration', { ...common, isUpdateTemp: true });
           l1.textContent = `✓ [1/3] Đã lưu nháp — contractValue ${fmtVnd(fee + monthly)}`;
+          llS4Bar.mark('draft', 'ok');
+          if (stop4 === 'draft') { llS4Line('■ Dừng sau Lưu nháp (theo thanh "Chạy tới").'); llPipe.mark('b4', 'ok'); return; }
+          cur4 = 'charge'; llS4Bar.mark('charge', 'run');
           const l2 = llS4Line(`⏳ [2/3] Lưu cước chi tiết ${ticked.length} địa chỉ…`);
           const details = ticked.map((r) => ({
             registrationCode: r.row.registrationCode, initialFee: Number(r.initialEl.value || 0), totalAmt: Number(r.monthlyEl.value || 0),
@@ -2122,16 +2245,32 @@
             isIntegratedService: false, paymentTypeCode: llS4.payMethod.value === '1' ? '3901' : '3902', chargeCurrentDetailsJson: JSON.stringify(details),
           });
           l2.textContent = `✓ [2/3] Đã lưu cước chi tiết (${ticked.length} địa chỉ)`;
+          llS4Bar.mark('charge', 'ok');
+          if (stop4 === 'charge') { llS4Line('■ Dừng sau Lưu cước chi tiết (theo thanh "Chạy tới").'); llPipe.mark('b4', 'ok'); return; }
+          cur4 = 'submit'; llS4Bar.mark('submit', 'run');
           const l3 = llS4Line('⏳ [3/3] Gửi Yêu cầu tạo HĐ/PL lên BMS…');
           const d = (await api.generate('ll.insert-bms-registration', { ...common, isUpdateTemp: false })).result.data;
           l3.textContent = `✓ [3/3] Đã tạo Yêu cầu HĐ/PL trên BMS — ${d.refCode} · contractValue ${fmtVnd(d.contractValue)} · ${d.status}`;
-          if (llAuto.check.checked) await llRunAutoApprove(llOppCode);
+          llS4Bar.mark('submit', 'ok');
+          let ok4 = true;
+          if (stop4 === 'bgd' || stop4 === 'cm') { cur4 = 'bgd'; ok4 = await llRunAutoApprove(llOppCode, { stopAfterBgd: stop4 === 'bgd' }); }
+          else llS4Line('■ Dừng sau Gửi YC tạo HĐ/PL (theo thanh "Chạy tới") — chưa duyệt BGĐ/CM.');
+          llPipe.mark('b4', ok4 ? 'ok' : 'err');
+          if (ok4 && stop4 === 'cm') llPipe.mark('b5', null);
           llS4LoadServices().catch(() => {}); // dịch vụ vừa tạo xong biến khỏi dropdown
-        } catch (err) { llS4Line('✗ Tạo YCHĐ/PL lỗi: ' + (err.message || err), true); }
+        } catch (err) { llS4Line('✗ Tạo YCHĐ/PL lỗi: ' + (err.message || err), true); llS4Bar.mark(cur4, 'err'); llPipe.mark('b4', 'err'); }
         finally { llS4Submit.disabled = false; }
       },
     }, 'Tạo yêu cầu HĐ/PL (BMS)');
 
+    // Thanh "làm tới đâu" Bước 4: 3 giai đoạn tạo YC HĐ/PL + duyệt BGĐ + CM tạo HĐ/PL (thay checkbox Tự động duyệt).
+    const llS4Bar = llStageBar([
+      { key: 'draft', label: 'Lưu nháp YC (giá trị HĐ/PL)' },
+      { key: 'charge', label: 'Lưu cước chi tiết' },
+      { key: 'submit', label: 'Gửi YC tạo HĐ/PL (BMS)' },
+      { key: 'bgd', label: 'BGĐ duyệt' },
+      { key: 'cm', label: 'CM tạo HĐ/PL + sync BMS v2' },
+    ], { initial: 'cm' });
     const llFeePanel = UI.h('section', { class: 'll-panel' },
       UI.h('div', { class: 'll-panel-title' }, 'BMS · BƯỚC 2 — TẠO YÊU CẦU HĐ/PL'),
       field('Loại dịch vụ * (chỉ dịch vụ đã có phiếu KS cuối cùng Thành công)', llS4.service),
@@ -2162,13 +2301,14 @@
           UI.h('thead', null, UI.h('tr', null, UI.h('th', null, llS4CheckAll),
             ...['Mã PĐK', 'Địa chỉ', 'Liên hệ triển khai', 'Cước 1 lần'].map((x) => UI.h('th', null, x)), llS4ThMonthly)),
           llS4Body)),
-      UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0; border-top: 1px solid var(--ink-700); margin-top: 6px; flex-wrap: wrap;' },
-        llAuto.check,
-        UI.h('span', { class: 'lbl' }, 'Tự động duyệt BGĐ + CM ngay sau khi Tạo thành công'),
-        UI.h('span', { class: 'hint' }, '— hành động phê duyệt thật, mặc định tắt'),
-        UI.h('span', null, 'BGĐ duyệt:'), llAuto.bgd,
-        UI.h('span', null, '  CM duyệt:'), llAuto.cm),
+      UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0 4px; border-top: 1px solid var(--ink-700); margin-top: 6px; flex-wrap: wrap;' },
+        UI.h('span', null, 'Tài khoản BGĐ duyệt:'), llAuto.bgd,
+        UI.h('span', null, '  CM duyệt:'), llAuto.cm,
+        UI.h('span', { class: 'hint' }, '— chọn tới "BGĐ duyệt"/"CM tạo HĐ/PL" là phê duyệt thật')),
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
+      llS4Bar.el,
       llS4Submit, // nút ở DƯỚI CÙNG như Bước 1
+      llS4Resume,
       llS4Status);
 
     const llStep2Body = UI.h('div', { class: 'gen-body ll-step2' },
@@ -2193,6 +2333,7 @@
               ...['STT', 'Mã PĐK', 'Loại khảo sát', 'Vùng kinh doanh', 'Chi nhánh', 'Địa chỉ khảo sát', 'Người liên hệ', 'Trạng thái', 'Thao tác']
                 .map((t) => UI.h('th', null, t)))),
             llS2TableBody))),
+      llS2Bar.el,
       llS2SubmitButton, // nút ở DƯỚI CÙNG như Bước 1
       llS2Status);
 
@@ -2205,7 +2346,8 @@
     const s3 = {
       code: UI.h('input', { class: 'app-input', type: 'text', placeholder: 'HNDK002149 (tự điền sau bước 2, hoặc chọn ở danh sách Mã khảo sát dưới)' }),
       channelType: UI.h('select', { class: 'app-select' },
-        opt('', '— chọn loại khảo sát —'), ...S3_CHANNELS.map(([v, l]) => opt(v, l))),
+        opt('', '— chọn loại khảo sát —'), ...S3_CHANNELS.map(([v, l]) => opt(v, l)),
+        opt('ALL5', 'Tất cả loại — hiện từng phiếu (ONNET chọn đơn vị từng dòng; OFFNET = ISP Khác)')),
       approver: UI.h('input', { class: 'app-input', type: 'text', value: LL_APPROVER_USER }),
       port: UI.h('select', { class: 'app-select' }),
       cableReq: UI.h('select', { class: 'app-select' }),
@@ -2224,6 +2366,13 @@
     s3.stopAfter = UI.h('select', { class: 'app-select' },
       opt('', 'Hết — chốt Thành công'), opt('service-info', 'Chỉ Thông tin dịch vụ'),
       opt('supervision', 'Tới Giám sát (chưa chốt kết quả)'), opt('fail', 'Chốt Không thành công'));
+    // Thanh "làm tới đâu" Bước 3 — thay cho dropdown Chạy tới (dropdown giữ ẩn để giữ value).
+    const s3Bar = llStageBar([
+      { key: 'service-info', label: 'Thông tin dịch vụ' },
+      { key: 'supervision', label: 'Giám sát (Thuê bao · Access · Đối tác/PTS)' },
+      { key: '', label: 'Kết quả KS cuối = Thành công' },
+      { key: 'fail', label: 'hoặc: Chốt Không thành công', alt: true },
+    ], { selectEl: s3.stopAfter });
     const s3CableTypeField = field('Loại cáp *', s3.cableType);
     const s3Status = UI.h('div', { class: 'autoflow-status' });
     const s3AccUnitField = field('Access — Đơn vị *', s3.accUnit);
@@ -2273,6 +2422,17 @@
     // quả cuối cùng — xem LlApproveSurveyGenerator). ONNET → trả lại Hạ tầng FTI mặc định.
     function updateS3ChannelFields() {
       const isOffnet = s3.channelType.value === '6101' || s3.channelType.value === '6102';
+      const isAll5 = s3.channelType.value === 'ALL5';
+      if (!s3.subUnit.querySelector('option[value="ROTATE"]')) s3.subUnit.appendChild(opt('ROTATE', 'Theo từng phiếu (chọn ở danh sách Mã khảo sát)'));
+      const rot = s3.subUnit.querySelector('option[value="ROTATE"]');
+      rot.hidden = !isAll5; rot.disabled = !isAll5;
+      if (isAll5) {
+        s3AccUnitField.hidden = false; s3ConstructionPlanBlock.hidden = false; s3TechContactBlock.hidden = false; s3PartnerField.hidden = true;
+        s3.subUnit.value = 'ROTATE'; s3.subUnit.disabled = true;
+        [...s3.subUnit.options].forEach((o) => { if (o.value === '604') { o.hidden = true; o.disabled = true; } });
+        return;
+      }
+      if (s3.subUnit.value === 'ROTATE') s3.subUnit.value = '611';
       s3AccUnitField.hidden = isOffnet;
       s3ConstructionPlanBlock.hidden = isOffnet;
       s3TechContactBlock.hidden = !isOffnet;
@@ -2324,15 +2484,41 @@
         const r = await llGetRaw(`surveys?searchText=${encodeURIComponent(llOppCode)}&pageNumber=1&pageSize=200`);
         // Chỉ load phiếu "Chưa khảo sát" (finalStatusCode 202) — phiếu đã Đang khảo sát/Thành
         // công/Không thành công thì bỏ qua, tránh duyệt lại nhầm phiếu đã xử lý.
-        const items = (r.items || []).filter((it) => it.bms_Opportunity === llOppCode && it.channelTypeCode === ch
-          && it.finalStatusCode === '202');
-        if (!items.length) { s3CodesStatus.textContent = `Không có mã khảo sát "Chưa khảo sát" loại ${S3_CHANNELS.find((x) => x[0] === ch)?.[1] || ch} cho ${llOppCode}.`; return; }
-        s3CodesStatus.textContent = `${items.length} mã khảo sát — mặc định tick hết, bỏ tick nếu không muốn duyệt.`;
+        // ALL5 = "Tất cả loại": hiện TỪNG phiếu (mỗi phương án 1 dòng) — ONNET có ô chọn đơn vị riêng, điền sẵn theo
+        // thứ tự địa chỉ trong cùng phiếu ĐK: Hạ tầng FTI → TIN → PNC; OFFNET luôn ISP Khác (khoá).
+        const items = (r.items || []).filter((it) => it.bms_Opportunity === llOppCode && (ch === 'ALL5' || it.channelTypeCode === ch)
+          && it.finalStatusCode === '202')
+          .sort((x, y) => String(x.registrationCode).localeCompare(String(y.registrationCode)));
+        if (!items.length) { s3CodesStatus.textContent = `Không có mã khảo sát "Chưa khảo sát" loại ${ch === 'ALL5' ? 'nào' : (S3_CHANNELS.find((x) => x[0] === ch)?.[1] || ch)} cho ${llOppCode}.`; return; }
+        s3CodesStatus.textContent = `${items.length} phiếu khảo sát — mặc định tick hết; bỏ tick phiếu không muốn duyệt.`;
+        const all = UI.h('input', { type: 'checkbox', checked: true });
+        const rowCbs = [];
+        const syncAll = () => { const n = rowCbs.filter((c) => c.checked).length; all.checked = n === rowCbs.length; all.indeterminate = n > 0 && n < rowCbs.length; allLbl.textContent = `Tất cả (${n}/${rowCbs.length} phiếu)`; };
+        const allLbl = UI.h('span', { class: 'lbl' }, '');
+        all.addEventListener('change', () => { rowCbs.forEach((c) => { c.checked = all.checked; }); syncAll(); });
+        s3CodesBody.appendChild(UI.h('label', { class: 'll-check', style: 'font-weight:600;border-bottom:1px solid var(--ink-700);padding-bottom:6px;margin-bottom:4px' }, all, allLbl));
+        const onnetSeq = {};
+        const ROT = ['611', '602', '603'];
         items.forEach((it) => {
-          const cb = UI.h('input', { type: 'checkbox', checked: true, dataset: { code: it.registrationCode } });
-          s3CodesBody.appendChild(UI.h('label', { class: 'll-check' }, cb,
-            UI.h('span', null, `${it.registrationCode} — ${it.finalStatusName || ''} — ${it.address || ''}`)));
+          const code = String(it.registrationCode);
+          const base = code.replace(/-\d{4}$/, '');
+          const isOff = it.channelTypeCode === '6101' || it.channelTypeCode === '6102';
+          const cb = UI.h('input', { type: 'checkbox', checked: true, dataset: { code } });
+          cb.addEventListener('change', syncAll);
+          rowCbs.push(cb);
+          let unitEl = null;
+          if (ch === 'ALL5') {
+            unitEl = UI.h('select', { class: 'app-select', style: 'max-width:170px;padding:2px 6px;height:auto', dataset: { unitFor: code } },
+              ...(isOff ? [opt('604', 'ISP Khác')] : [opt('611', 'Hạ tầng FTI'), opt('602', 'TIN'), opt('603', 'PNC')]));
+            if (isOff) unitEl.disabled = true;
+            else { const i = onnetSeq[base] = (onnetSeq[base] ?? -1) + 1; unitEl.value = ROT[i % 3]; }
+          }
+          const chName = LL_CH_NAMES[it.channelTypeCode] || it.channelTypeCode || '';
+          s3CodesBody.appendChild(UI.h('label', { class: 'll-check', style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' }, cb,
+            UI.h('span', null, `${code} — ${chName}${ch === 'ALL5' ? '' : ' — ' + (it.finalStatusName || '')} — ${it.serviceTypeName || it.bms_ServiceTypeName || it.address || ''}`),
+            unitEl ? UI.h('span', { class: 'hint', style: 'margin-left:auto' }, 'Đơn vị:') : null, unitEl));
         });
+        syncAll();
       } catch (err) { s3CodesStatus.textContent = '✗ Tải mã khảo sát lỗi: ' + (err.message || err); }
     }
     s3.channelType.addEventListener('change', () => llLoadS3Codes().catch((e) => { s3CodesStatus.textContent = '✗ ' + (e.message || e); }));
@@ -2341,9 +2527,10 @@
       onclick: async () => {
         s3Status.innerHTML = '';
         // Danh sách tick chọn (nếu đã load) ưu tiên hơn ô nhập tay — mỗi mã duyệt 1 lần gọi riêng.
-        const checked = [...s3CodesBody.querySelectorAll('input[type="checkbox"]:checked')].map((cb) => cb.dataset.code);
+        const checked = [...s3CodesBody.querySelectorAll('input[type="checkbox"]:checked')].map((cb) => cb.dataset.code).filter(Boolean);
+        const unitOf = (code) => s3CodesBody.querySelector(`select[data-unit-for="${code}"]`)?.value || s3.subUnit.value;
         const manualCode = s3.code.value.trim();
-        const codes = checked.length ? checked : (manualCode ? [manualCode] : []);
+        const codes = [...new Set(checked.length ? checked : (manualCode ? [manualCode] : []))]; // mỗi mã 1 lần, chạy LẦN LƯỢT
         const approver = s3.approver.value.trim();
         if (!codes.length || !approver) {
           s3Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' },
@@ -2355,6 +2542,9 @@
           return;
         }
         s3Button.disabled = true;
+        const s3Keys = s3Bar.upTo();
+        s3Bar.reset(); s3Bar.markMany(s3Keys, 'run'); llPipe.mark('b3', 'run');
+        let s3AllOk = true;
         try {
           await llEnsureStep3Lookups();
           const email = toLoginEmail(approver);
@@ -2371,7 +2561,7 @@
                 portInterfaceCode: s3.port.value, cableRequestCode: s3.cableReq.value,
                 connectorStandardCode: s3.connector.value,
                 cableTypeRefId: s3.cableReq.value === '6001' ? s3.cableType.value : '',
-                subscriptionCode: s3.subUnit.value, accessCode: s3.accUnit.value,
+                subscriptionCode: unitOf(code), accessCode: s3.accUnit.value,
                 ring: s3.ring.value, switchOlt: s3.olt.value, portInfo: s3.portInfo.value,
                 technicalName: s3.technicalName.value.trim() || 'Nguyen Van Ky Thuat',
                 technicalPhoneNumber: s3.technicalPhoneNumber.value.trim() || '0900000000',
@@ -2391,18 +2581,21 @@
               const list = resp.result.data.surveys || [];
               const ok = list.filter((x) => /Thành công|Không thành công|Dừng sau|Đã xử lý hoàn tất/.test(x.status)).length;
               line.textContent = `${ok === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length} khảo sát Thành công`;
-              if (ok !== list.length) line.classList.add('is-error');
+              if (ok !== list.length) { line.classList.add('is-error'); s3AllOk = false; }
               list.forEach((x) => s3Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') },
-                `• ${x.registrationCode || ''} (khảo sát `,
+                `• ${x.registrationCode || ''} ${llUnitLabel(x)}(khảo sát `,
                 UI.h('a', { href: `https://ftms-stag.fpt.net/sm/v2/ll/surveys/${x.surveyId}`, target: '_blank', rel: 'noopener noreferrer' }, String(x.surveyId)),
                 `): ${x.status}`)));
             } catch (err) {
               line.textContent = '✗ ' + code + ' duyệt lỗi: ' + (err.message || err);
-              line.classList.add('is-error');
+              line.classList.add('is-error'); s3AllOk = false;
             }
           }
-        } finally {
+        } catch (e) { s3AllOk = false; throw e; } finally {
+          s3Bar.markMany(s3Keys, s3AllOk ? 'ok' : 'err'); llPipe.mark('b3', s3AllOk ? 'ok' : 'err');
           s3Button.disabled = false;
+          // Bước 4 chỉ liệt kê dịch vụ có KS cuối cùng Thành công → nạp lại ngay, khỏi phải F5 + tra lại Mã cơ hội.
+          llS4LoadServices().catch(() => {});
         }
       },
     }, '✓ Duyệt → Thành công');
@@ -2412,8 +2605,9 @@
         UI.h('h3', { class: 'll-step2-title' }, 'DUYỆT PHIẾU KHẢO SÁT')),
       UI.h('div', { class: 'field-grid' },
         field('Loại khảo sát', s3.channelType, 'chọn để tải Mã khảo sát của cơ hội bên dưới'),
-        field('Tài khoản duyệt *', s3.approver, 'cũng là NV kỹ thuật FTI follow'),
-        field('Chạy tới', s3.stopAfter)),
+        field('Tài khoản duyệt *', s3.approver, 'cũng là NV kỹ thuật FTI follow')),
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
+      s3Bar.el,
       UI.h('section', { class: 'll-panel' },
         UI.h('div', { class: 'll-panel-title' }, 'MÃ KHẢO SÁT'),
         field('Mã cơ hội', s3.oppCode, 'danh sách Mã khảo sát dưới đây đang tải theo cơ hội này'),
@@ -2449,23 +2643,79 @@
     // Backend: ll.approve-deploy (chuỗi API bắt từ UI thật 2026-12-04: Thuê bao → Access → Cấu hình → FTI → Vật tư → Kết quả cuối).
     const s5 = {
       codes: UI.h('input', { class: 'app-input', type: 'text', placeholder: 'Số PL (SGLD…), số HĐ, mã phiếu ĐK (HNDK…) hoặc mã TK (HNTK…) — nhiều mã cách nhau dấu phẩy' }),
-      tech: UI.h('input', { class: 'app-input', type: 'text', value: LL_LOOKUP_USER }),
+      tech: UI.h('input', { class: 'app-input', type: 'text', value: 'linhntm50' }), // chuyennt5 bị DEPLOY_FTI_CONFIG_FORBIDDEN ở tab Thông số FTI
       stopAfter: UI.h('select', { class: 'app-select' },
         opt('', 'Hết — chốt Thành công'), opt('subscription', 'Chỉ Triển khai thuê bao'), opt('access', 'Tới Triển khai Access'),
         opt('core', 'Tới Thông số cấu hình'), opt('fti', 'Tới Thông số FTI'), opt('materials', 'Tới Vật tư FTI (chưa chốt kết quả)')),
     };
+    const s5Bar = llStageBar([
+      { key: 'subscription', label: 'Thuê bao (Hạ tầng FTI / TIN·PNC qua PTS)' },
+      { key: 'access', label: 'Access (Tổ FTI)' },
+      { key: 'core', label: 'Thông số cấu hình' },
+      { key: 'fti', label: 'Thông số FTI' },
+      { key: 'materials', label: 'Vật tư FTI' },
+      { key: '', label: 'Kết quả cuối = Thành công' },
+    ], { selectEl: s5.stopAfter });
     const s5Status = UI.h('div', { class: 'autoflow-status' });
+    // Danh sách TỪNG phiếu triển khai của các HĐ/PL/mã ở ô trên (tick chọn) + ô "Tất cả".
+    const s5ListStatus = UI.h('div', { class: 'hint' }, '');
+    const s5ListBody = UI.h('div', { class: 'll-codes-list' });
+    const LL_DEP_UNIT = { 511: 'Hạ tầng FTI', 502: 'TIN', 503: 'PNC', 504: 'ISP Khác', 509: 'TIN/PNC' };
+    async function llS5LoadList() {
+      s5ListBody.innerHTML = '';
+      const codes = s5.codes.value.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      if (!codes.length) { s5ListStatus.textContent = 'Nhập HĐ/PL/mã phiếu ĐK rồi bấm "Tải danh sách phiếu".'; return; }
+      s5ListStatus.textContent = '⏳ Đang tải phiếu triển khai…';
+      try {
+        const rows = new Map();
+        for (const c of codes) {
+          const hd = c.replace(/-\d{3}$/, '');
+          const r = await llGetRaw(`deploys?searchText=${encodeURIComponent(hd)}&pageNumber=1&pageSize=200`);
+          (r.items || []).filter((it) => [it.contractNo, it.appendixContractNo, it.deployCode, it.registrationAddressCode].includes(c)
+            || it.contractNo === hd || String(it.registrationCode || '').startsWith(c) || String(it.registrationAddressCode || '').startsWith(c))
+            .forEach((it) => rows.set(it.deployCode, it));
+        }
+        const list = [...rows.values()].sort((a, b) => String(a.registrationAddressCode).localeCompare(String(b.registrationAddressCode)));
+        if (!list.length) { s5ListStatus.textContent = 'Chưa thấy phiếu triển khai nào (BMS sinh phiếu sau khi CM duyệt — chờ ít phút rồi tải lại).'; return; }
+        const all = UI.h('input', { type: 'checkbox', checked: true });
+        const allLbl = UI.h('span', { class: 'lbl' }, '');
+        const cbs = [];
+        const sync = () => { const live = cbs.filter((c) => !c.disabled); const n = live.filter((c) => c.checked).length; all.checked = n === live.length; all.indeterminate = n > 0 && n < live.length; allLbl.textContent = `Tất cả (${n}/${live.length} phiếu)`; };
+        all.addEventListener('change', () => { cbs.forEach((c) => { if (!c.disabled) c.checked = all.checked; }); sync(); });
+        s5ListBody.appendChild(UI.h('label', { class: 'll-check', style: 'font-weight:600;border-bottom:1px solid var(--ink-700);padding-bottom:6px;margin-bottom:4px' }, all, allLbl));
+        list.forEach((it) => {
+          const off = it.channelTypeCode === '6101' || it.channelTypeCode === '6102' || it.subscriptionCode === '504';
+          const done = it.finalStatusCode === '1';
+          const unsupported = off ? 'OFFNET/ISP Khác — cần nghiệm thu PL trên BMO' : null;
+          const cb = UI.h('input', { type: 'checkbox', checked: !done && !unsupported, dataset: { deploy: it.deployCode } });
+          if (done || unsupported) cb.disabled = true;
+          cb.addEventListener('change', sync); cbs.push(cb);
+          s5ListBody.appendChild(UI.h('label', { class: 'll-check' + (unsupported ? ' is-muted' : ''), style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' + (unsupported ? ';opacity:.6' : '') }, cb,
+            UI.h('span', null, `${it.deployCode} — ${it.registrationAddressCode} — ${LL_CH_NAMES[it.channelTypeCode] || it.channelTypeName || ''} · ${LL_DEP_UNIT[it.subscriptionCode] || it.subscriptionCode || '?'} — ${it.finalStatusName || ''}`
+              + (done ? ' ✓' : '') + (unsupported ? ` — ⛔ chưa hỗ trợ (${unsupported})` : ''))));
+        });
+        sync();
+        s5ListStatus.textContent = `${list.length} phiếu triển khai. Phiếu ⛔ là loại tool chưa hỗ trợ (không tick được); phiếu đã Thành công bỏ qua.`;
+      } catch (err) { s5ListStatus.textContent = '✗ Tải phiếu lỗi: ' + (err.message || err); }
+    }
+    const s5LoadBtn = UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => llS5LoadList() }, 'Tải danh sách phiếu');
     const s5Button = UI.h('button', {
       class: 'btn-generate', type: 'button',
       onclick: async () => {
         s5Status.innerHTML = '';
-        const codes = s5.codes.value.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+        const ticked = [...s5ListBody.querySelectorAll('input[data-deploy]:checked')].map((c) => c.dataset.deploy);
+        const listLoaded = !!s5ListBody.querySelector('input[data-deploy]');
+        const codes = [...new Set(listLoaded ? ticked : s5.codes.value.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean))]; // mỗi mã 1 lần, chạy LẦN LƯỢT
         const tech = s5.tech.value.trim();
+        if (listLoaded && !ticked.length) { s5Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ Chưa tick phiếu triển khai nào.')); return; }
         if (!codes.length || !tech) {
           s5Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ Cần Mã triển khai/HĐ/PL và Tài khoản kỹ thuật'));
           return;
         }
         s5Button.disabled = true;
+        const s5Keys = s5Bar.upTo();
+        s5Bar.reset(); s5Bar.markMany(s5Keys, 'run'); llPipe.mark('b5', 'run');
+        let s5Ok = 0, s5Err = 0, s5Skip = 0;
         try {
           const email = toLoginEmail(tech);
           let tok;
@@ -2486,19 +2736,25 @@
                 resp = await api.generate('ll.approve-deploy', params(tok));
               }
               const list = resp.result.data.deploys || [];
-              const ok = list.filter((x) => /^Thành công|^Dừng/.test(x.status)).length;
-              line.textContent = `${ok === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length} phiếu triển khai xong`;
-              if (ok !== list.length) line.classList.add('is-error');
-              list.forEach((x) => s5Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') },
-                '• ',
+              const unsup = list.filter((x) => /^Chưa hỗ trợ/.test(x.status)).length;
+              const ok = list.filter((x) => /^Thành công|^Dừng sau/.test(x.status)).length; // "Dừng: …" (chờ PTS…) = chưa xong
+              s5Ok += ok; s5Skip += unsup; s5Err += list.length - ok - unsup;
+              line.textContent = `${ok + unsup === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length - unsup} phiếu triển khai xong`
+                + (unsup ? ` · ${unsup} phiếu ⛔ loại dịch vụ chưa hỗ trợ` : '');
+              if (ok + unsup !== list.length) line.classList.add('is-error');
+              list.forEach((x) => s5Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') + (/^Chưa hỗ trợ/.test(x.status) ? ' is-muted' : '') },
+                /^Chưa hỗ trợ/.test(x.status) ? '⛔ ' : '• ',
                 UI.h('a', { href: `https://ftms-stag.fpt.net/sm/v2/ll/deploys/${x.registrationAddressCode}/${x.deployCode}`, target: '_blank', rel: 'noopener noreferrer' }, x.deployCode),
-                ` (${x.registrationAddressCode} · ${x.channelType || ''} · DV ${x.serviceTypeId || '?'}): ${x.status}`)));
+                ` (${x.registrationAddressCode} · ${x.channelType || ''} · DV ${x.serviceTypeId || '?'}${x.unit ? ' · ' + (LL_UNIT_NAMES[x.unit] || x.unit) : ''}): ${x.status}`)));
             } catch (err) {
               line.textContent = '✗ ' + code + ': ' + (err.message || err);
-              line.classList.add('is-error');
+              line.classList.add('is-error'); s5Err++;
             }
           }
         } finally {
+          const st5 = s5Err ? 'err' : (s5Ok ? 'ok' : 'skip');
+          llS5LoadList().catch(() => {});
+          s5Bar.markMany(s5Keys, st5); llPipe.mark('b5', st5);
           s5Button.disabled = false;
         }
       },
@@ -2509,17 +2765,24 @@
         UI.h('h3', { class: 'll-step2-title' }, 'DUYỆT TRIỂN KHAI')),
       UI.h('div', { class: 'field-grid' },
         field('Mã triển khai / HĐ / PL *', s5.codes, 'tự điền số PL sau khi CM duyệt ở Bước 4'),
-        field('Tài khoản kỹ thuật *', s5.tech),
-        field('Chạy tới', s5.stopAfter)),
+        field('Tài khoản kỹ thuật *', s5.tech)),
+      UI.h('section', { class: 'll-panel' },
+        UI.h('div', { class: 'll-panel-head' }, UI.h('div', { class: 'll-panel-title' }, 'PHIẾU TRIỂN KHAI'), s5LoadBtn),
+        s5ListStatus, s5ListBody),
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
+      s5Bar.el,
       UI.h('div', { class: 'hint opp-lookup-status' },
-        'ONNET: Thuê bao (Hạ tầng FTI) → Access (Tổ FTI, ảnh đo kiểm) → Thông số cấu hình → Thông số FTI → Vật tư FTI → Kết quả cuối = Thành công. '
-        + 'OFFNET ISP Khác & SD-WAN: không có Access/Cấu hình. TIN/PNC: kết quả do PTS trả về — tool dừng.'),
+        'ONNET: Thuê bao (Hạ tầng FTI hoặc TIN/PNC — tool tự gửi PTS, tiếp nhận/phân công/cập nhật kết quả) → Access (Tổ FTI) → Thông số cấu hình → Thông số FTI → Vật tư FTI → Kết quả cuối = Thành công. '
+        + '⛔ Chưa hỗ trợ (tool bỏ qua, báo rõ): kênh OFFNET / ISP Khác (cần nghiệm thu PL trên BMO), FTTH, SDwan+FTTH, SD-WAN gói 40/70/120/200.'),
       s5Button, // nút ở DƯỚI CÙNG như Bước 1
       s5Status);
+    llPipe.target('b1', llSurveyBody); llPipe.target('b2', llStep2Body); llPipe.target('b3', llStep3Body);
+    llPipe.target('b4', llStep4Body); llPipe.target('b5', llStep5Body);
     function llS5AddCode(c) {
       if (!c) return;
       const cur = s5.codes.value.split(/[,\s]+/).filter(Boolean);
       if (!cur.includes(c)) s5.codes.value = [...cur, c].join(', ');
+      setTimeout(() => llS5LoadList().catch(() => {}), 4000); // BMS sinh phiếu triển khai sau khi CM duyệt
     }
 
     // Gọi khi đổi dịch vụ / sau bước 1: cập nhật tag + rule + email mặc định, nạp lookup.
@@ -4981,6 +5244,7 @@
       footer.innerHTML = '';
       if (pageKind === 'll') {
         const sv = currentLlSurvey();
+        body.appendChild(llPipe.el);
         if (sv && sv.pending) {
           // Đã có work khảo sát → bỏ Bước 1, vào thẳng Bước 2 với workId có sẵn.
           llS2WorkIdInput.value = sv.workId;

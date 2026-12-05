@@ -7,6 +7,7 @@ import com.fpt.autodata.generator.GeneratorException;
 import com.fpt.autodata.generator.ParamSpec;
 import com.fpt.autodata.generator.Params;
 import com.fpt.autodata.generator.impl.service.ll.shared.LlSmApiSupport;
+import com.fpt.autodata.generator.impl.service.ll.shared.PtsApiSupport;
 import org.springframework.stereotype.Component;
 
 import java.io.InputStream;
@@ -60,8 +61,9 @@ public class LlApproveDeployGenerator implements Generator {
     private static final DateTimeFormatter DT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
     private final LlSmApiSupport api;
+    private final PtsApiSupport pts;
 
-    public LlApproveDeployGenerator(LlSmApiSupport api) { this.api = api; }
+    public LlApproveDeployGenerator(LlSmApiSupport api, PtsApiSupport pts) { this.api = api; this.pts = pts; }
 
     @Override public String type()        { return "ll.approve-deploy"; }
     @Override public String displayName() { return "LL · Duyệt triển khai (bước 5)"; }
@@ -90,6 +92,13 @@ public class LlApproveDeployGenerator implements Generator {
         List<String> log = new ArrayList<>();
 
         List<JsonNode> rows = findDeploys(code, token);
+        // Số PL bên CM (vd HNLC01907-001) không có trên SM (SM giữ appendixContractNo riêng, vd HNLL38265)
+        // → thử lại theo số HĐ (bỏ hậu tố -NNN); SM list có contractNo khớp CM.
+        if (rows.isEmpty() && code.matches(".+-\\d{3}")) {
+            String hd = code.substring(0, code.lastIndexOf('-'));
+            rows = findDeploys(hd, token);
+            if (!rows.isEmpty()) log.add("Không có phiếu theo số PL " + code + " → dùng số HĐ " + hd + " (" + rows.size() + " phiếu)");
+        }
         if (rows.isEmpty()) throw new GeneratorException("Không tìm thấy phiếu triển khai nào khớp " + code
             + " (đã CM duyệt HĐ/PL chưa? BMS chỉ sinh phiếu triển khai sau khi HĐ/PL ở trạng thái 4).");
         byte[] img = loadDummyPng();
@@ -140,6 +149,14 @@ public class LlApproveDeployGenerator implements Generator {
         }
         // 1. Triển khai thuê bao
         String sub = unit(dep, survey, "subscriptionCode");
+        r.put("unit", sub);
+        r.put("channelType", channel);
+        // Tạm chưa hỗ trợ (báo rõ, không thao tác gì trên phiếu): ISP Khác/OFFNET cần nghiệm thu PL trên BMO trước;
+        // SD-WAN gói 11020–11023 đề nghị triển khai đi qua partner optimal-assign (chưa tự động được).
+        if (OFFNET.contains(channel) || ISP_KHAC.equals(sub))
+            return "Chưa hỗ trợ: triển khai OFFNET / ISP Khác (kênh " + channel + ") cần nghiệm thu phụ lục trên BMO — tool tạm chưa hỗ trợ.";
+        if (SDWAN.contains(svc))
+            return "Chưa hỗ trợ: SD-WAN gói (" + svc + ") — đề nghị triển khai đi qua đối tác optimal-assign, tool tạm chưa hỗ trợ.";
         if (!DONE.equals(dep.path("subscriptionStatusCode").asText())) {
             Map<String, Object> b = new LinkedHashMap<>();
             if (HA_TANG_FTI.equals(sub)) {
@@ -162,13 +179,19 @@ public class LlApproveDeployGenerator implements Generator {
                 b.put("appointmentHourCode", null);
                 b.put("isCustomerConfirmed", false);
                 b.put("isDeployPts", false);
-            } else if (PTS_UNITS.contains(sub)) {
-                return "Dừng: đơn vị triển khai thuê bao " + sub + " (TIN/PNC) đi qua Partner Tracking — kết quả do PTS trả về, tool không tự chốt.";
+            } else if (("502".equals(sub) || "503".equals(sub)) && !SDWAN.contains(svc)) {
+                String err = runTinPncViaPts(id, sub, dep, d.path("registration"), addrCode, dCode, token, log);
+                if (err != null) return err;
+                b = null; // thuê bao đã Hoàn tất (PTS trả về SM) → đi tiếp Access/Cấu hình/FTI/Vật tư
+            } else if (SDWAN.contains(svc) || "509".equals(sub) || PTS_UNITS.contains(sub)) {
+                return proposeToPartner(id, svc, sub, dep, token, log, dCode);
             } else {
                 throw new GeneratorException("Chưa hỗ trợ đơn vị triển khai thuê bao '" + sub + "'.");
             }
-            mustOk(api.call("POST", "deploys/" + id + "/subscription", token, b), "Triển khai thuê bao");
-            log.add(dCode + ": Triển khai thuê bao (" + sub + ") OK");
+            if (b != null) {
+                mustOk(api.call("POST", "deploys/" + id + "/subscription", token, b), "Triển khai thuê bao");
+                log.add(dCode + ": Triển khai thuê bao (" + sub + ") OK");
+            }
         }
         if ("subscription".equals(stopAfter)) return "Dừng sau Triển khai thuê bao";
 
@@ -295,6 +318,206 @@ public class LlApproveDeployGenerator implements Generator {
             b.put(k, v);
         }
         return b;
+    }
+
+    /**
+     * "Đề nghị triển khai" cho thuê bao TIN/PNC — bắt từ bundle SM (useGetDeployStatuses + index):
+     * <ul>
+     *   <li>SD-WAN gói 11020–11023 hoặc đơn vị TIN_PNC 509 → {@code POST deploys/{id}/subscription/inside}
+     *       {note, devices:[{id,description,quantity}]} (thiết bị lấy từ {@code deploys/inside/equipments}); SM trả appointmentUrl
+     *       (trang "Tích hẹn triển khai" bên partner).</li>
+     *   <li>TIN 502 / PNC 503 → {@code POST deploys/{id}/subscription} {subscriptionCode, appointmentDate, estimatedFinishDate}
+     *       — gửi yêu cầu triển khai sang PTS.</li>
+     * </ul>
+     * Sau bước này kết quả do TIN/PNC trả về qua PTS → tool dừng, báo rõ.
+     */
+    private String proposeToPartner(long id, int svc, String sub, JsonNode dep, String token, List<String> log, String dCode) {
+        if (!dep.path("subscriptionStatusCode").isNull() && !dep.path("subscriptionStatusCode").asText("").isEmpty())
+            return "Đã Đề nghị triển khai từ trước (trạng thái thuê bao " + dep.path("subscriptionStatusCode").asText()
+                + ") — chờ TIN/PNC trả kết quả qua PTS.";
+        if (SDWAN.contains(svc) || "509".equals(sub)) {
+            JsonNode eq = mustOk(api.call("GET", "deploys/inside/equipments", token, null), "GET thiết bị triển khai").path("data");
+            if (!eq.isArray() || eq.isEmpty()) throw new GeneratorException("Không có thiết bị triển khai (deploys/inside/equipments rỗng).");
+            Map<String, Object> dev = new LinkedHashMap<>();
+            dev.put("id", eq.get(0).path("id").asLong());
+            dev.put("description", eq.get(0).path("description").asText(null));
+            dev.put("quantity", 1);
+            Map<String, Object> b = new LinkedHashMap<>();
+            b.put("note", "Auto test — đề nghị triển khai qua tool");
+            b.put("devices", List.of(dev));
+            JsonNode r = mustOk(api.call("POST", "deploys/" + id + "/subscription/inside", token, b), "Đề nghị triển khai (TIN/PNC SD-WAN)").path("data");
+            String url = r.path("appointmentUrl").asText("");
+            log.add(dCode + ": Đề nghị triển khai TIN/PNC OK" + (url.isEmpty() ? "" : " — " + url));
+            return "Đã Đề nghị triển khai (TIN/PNC, thiết bị " + dev.get("description") + ") — chờ TIN/PNC trả kết quả qua PTS"
+                + (url.isEmpty() ? "." : ". Link tích hẹn: " + url);
+        }
+        // SM bắt hẹn > hiện tại → +2 phút (gần thực tế). Không chờ tới giờ hẹn: PTS UI cho đóng phiếu trước giờ hẹn.
+        LocalDateTime appt = LocalDateTime.now().withSecond(0).withNano(0).plusMinutes(2);
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("subscriptionCode", sub);
+        b.put("appointmentDate", appt.format(DT));
+        b.put("estimatedFinishDate", appt.plusDays(1).format(DT));
+        mustOk(api.call("POST", "deploys/" + id + "/subscription", token, b), "Gửi yêu cầu triển khai sang PTS");
+        log.add(dCode + ": Gửi yêu cầu triển khai sang PTS (" + sub + ") OK");
+        return "Đã gửi yêu cầu triển khai sang PTS (" + ("502".equals(sub) ? "TIN" : "PNC") + ", hẹn " + appt.format(DT)
+            + ") — chờ PTS trả kết quả.";
+    }
+
+    /**
+     * TIN (502) / PNC (503): SM "Gửi yêu cầu triển khai sang PTS" → bên PTS (http://ptracking-stag.fpt.net/pts, JS
+     * partnermiddle/Deploy/Index.js) làm Tiếp nhận (201→202, UpdateDeployRequirementAcceptedInside) → Phân công
+     * (202→203, UpdateDeployAssignmentEmployee) → Cập nhật kết quả (203→205 Đã xử lý hoàn tất, UpdateDeployResult).
+     * PTS đẩy kết quả về SM → thuê bao SM = 104. Inside/TKBT tạo phiếu thi công trễ vài giây sau mỗi bước → thử lại.
+     * Tài khoản PTS: TIN = HuyenNHK, PNC = vanmtt3 (cùng quy ước bước khảo sát). Trả null khi thuê bao SM đã Hoàn tất.
+     */
+    private String runTinPncViaPts(long id, String sub, JsonNode dep, JsonNode reg, String addrCode, String dCode, String token, List<String> log) {
+        String st = dep.path("subscriptionStatusCode").asText("");
+        if (st.isEmpty() || "null".equals(st)) proposeToPartner(id, 0, sub, dep, token, log, dCode);
+        String ptsUser = "502".equals(sub) ? "HuyenNHK" : "vanmtt3";
+        String cookies = pts.login(ptsUser);
+        JsonNode pd = null;
+        for (int i = 0; i < 12 && pd == null; i++) { // phiếu PTS sinh sau khi SM gửi yêu cầu
+            pd = findPtsDeploy(reg, dep, cookies);
+            if (pd == null) sleep(5000);
+        }
+        if (pd == null) return "Dừng: đã gửi yêu cầu sang PTS nhưng chưa thấy phiếu triển khai trên PTS (" + ptsUser + ").";
+        long ptsId = pd.path("id").asLong();
+        String ptsCode = pd.path("code").asText();
+        for (int round = 0; round < 10; round++) {
+            JsonNode d = ptsDeployById(ptsId, cookies);
+            String s = d.path("statusCode").asText();
+            String ssc = d.path("serviceSupportCode").asText("10");
+            int loc = d.path("refLocationId").asInt();
+            try {
+                if ("201".equals(s)) {
+                    Map<String, Object> b = new LinkedHashMap<>();
+                    b.put("statusCode", "202"); b.put("deployId", ptsId); b.put("ObjID", d.path("appendixContractId").asLong());
+                    b.put("LLAddressID", ptsId); b.put("DeptID", 0); b.put("SubDeptID", 300); b.put("ServiceSupportCode", ssc);
+                    if (!d.path("cusType").isNull() && !d.path("cusType").isMissingNode()) b.put("CusType", d.path("cusType"));
+                    b.put("ContractNo", d.path("appendixContractNo").asText()); b.put("CustomerName", txt(d, "customerName"));
+                    b.put("CustomerPhone", txt(d, "contactPhone")); b.put("ServiceGroupId", d.path("serviceGroupId"));
+                    b.put("ServiceGroupName", txt(d, "serviceGroupName")); b.put("ServiceTypeId", d.path("serviceTypeId"));
+                    b.put("ServiceTypeName", txt(d, "serviceTypeName")); b.put("DeploymentAddress", txt(d, "address"));
+                    b.put("OwnerName", txt(d, "contactName")); b.put("Street", txt(d, "street")); b.put("WardId", d.path("wardId"));
+                    b.put("DistrictId", d.path("districtId")); b.put("RefLocationId", loc);
+                    ptsOk(pts.call("POST", "deploy/UpdateDeployRequirementAcceptedInside", cookies, b), "PTS Tiếp nhận phiếu triển khai");
+                    log.add(dCode + ": PTS " + ptsCode + " tiếp nhận OK");
+                } else if ("202".equals(s)) {
+                    Map<String, Object> sup = ptsSupporter(ptsOk(pts.call("GET", "Parapiora/GetEmployee/" + loc, cookies, null), "PTS GetEmployee").path("data"), ptsUser);
+                    Map<String, Object> b = new LinkedHashMap<>();
+                    b.put("deployId", ptsId); b.put("statusCode", "203");
+                    b.put("dataSupporterJson", PtsApiSupport.MAPPER.writeValueAsString(List.of(sup)));
+                    b.put("ServiceSupportCode", ssc); b.put("appendixContractId", d.path("appendixContractId").asLong()); b.put("locationId", loc);
+                    ptsOk(pts.call("POST", "deploy/UpdateDeployAssignmentEmployee", cookies, b), "PTS Phân công");
+                    log.add(dCode + ": PTS " + ptsCode + " phân công OK (" + sup.get("accountinside") + ")");
+                } else if ("203".equals(s)) {
+                    JsonNode main = PtsApiSupport.MAPPER.readTree(d.path("dataSupporterJson").asText("[]")).path(0);
+                    String now = LocalDateTime.now().format(DT);
+                    Map<String, Object> det = new LinkedHashMap<>();
+                    det.put("infrascable", Map.of("code", "", "value", "", "note", ""));
+                    det.put("causelatetime", Map.of("code", 0, "value", ""));
+                    det.put("causeunsuccessful", Map.of("code", "0", "value", ""));
+                    det.put("constructdesign", Map.of("code", "", "value", "", "length", 0, "unit", ""));
+                    det.put("note", "Auto test");
+                    Map<String, Object> b = new LinkedHashMap<>();
+                    b.put("DeploymentDate", now); b.put("FinishedDate", now);
+                    b.put("dataDetailJson", PtsApiSupport.MAPPER.writeValueAsString(det));
+                    b.put("DeployId", ptsId); b.put("AppendixContractId", d.path("appendixContractId").asLong());
+                    b.put("EmployeeName", main.path("accountinside").asText()); b.put("DeptID", main.path("partnercode"));
+                    b.put("StatusCode", "205"); b.put("ServiceSupportCode", ssc); b.put("TravelledDistance", 1);
+                    b.put("EmployeeTravelledDistances", List.of(Map.of("AccountEmail", main.path("accountemail").asText(), "TravelledDistance", 1)));
+                    b.put("ServicePriceId", 1); b.put("ContractNo", d.path("appendixContractNo").asText());
+                    ptsOk(pts.call("POST", "deploy/UpdateDeployResult", cookies, b), "PTS Cập nhật kết quả");
+                    log.add(dCode + ": PTS " + ptsCode + " cập nhật kết quả = Đã xử lý hoàn tất OK");
+                } else if ("205".equals(s)) {
+                    break;
+                } else {
+                    return "Dừng: phiếu PTS " + ptsCode + " ở trạng thái " + s + " " + d.path("statusCodeName").asText();
+                }
+            } catch (GeneratorException e) {
+                log.add(dCode + ": PTS " + ptsCode + " (" + s + ") chưa được, thử lại: " + e.getMessage());
+                sleep(10000);
+            } catch (java.io.IOException e) {
+                throw new GeneratorException("PTS JSON: " + e.getMessage());
+            }
+        }
+        // PTS đẩy kết quả về SM bất đồng bộ: thường 10–30 giây; chờ tối đa 3 phút, SM nhận là thoát ngay.
+        for (int i = 0; i < 18; i++) {
+            JsonNode dd = mustOk(api.call("GET", "deploys/" + addrCode + "/" + dCode, token, null), "GET deploy " + dCode).path("data").path("deploy");
+            if (DONE.equals(dd.path("subscriptionStatusCode").asText())) {
+                log.add(dCode + ": SM nhận kết quả thuê bao từ PTS (" + ptsCode + ") = Hoàn tất");
+                return null;
+            }
+            sleep(10000);
+        }
+        return "Dừng: PTS " + ptsCode + " đã Hoàn tất nhưng sau 3 phút SM vẫn chưa nhận kết quả (lỗi đồng bộ PTS → SM)"
+            + " — chạy lại Bước 5 sau, hoặc báo team PTS/SM kiểm tra phiếu này.";
+    }
+
+    private JsonNode findPtsDeploy(JsonNode reg, JsonNode smDep, String cookies) {
+        java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("MM/dd/yyyy"); // PTS lọc theo MM/dd/yyyy
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("draw", 1); b.put("pageNumber", 1); b.put("pageSize", 50); b.put("Search", ""); b.put("isRejected", 0);
+        b.put("category", ""); b.put("tags", ""); b.put("checkins", ""); b.put("assignedBy", "");
+        b.put("createdDateFrom", LocalDate.now().minusDays(7).format(f)); b.put("createdDateTo", LocalDate.now().plusDays(1).format(f));
+        b.put("listRefServiceGroupId", ""); b.put("listBranchId", ""); b.put("listRefServiceTypeId", "");
+        JsonNode rows = ptsOk(pts.call("POST", "deploy/GetAllDeployOrFilter", cookies, b), "PTS GetAllDeployOrFilter").path("data");
+        // Số HĐ/PL nằm ở data.registration (deploy không có) — PTS lưu appendixContractNo = PL bên SM (vd HNLL38272)
+        String appNo = reg.path("appendixContractNo").asText(smDep.path("appendixContractNo").asText(""));
+        String hd = reg.path("contractNo").asText(smDep.path("contractNo").asText(""));
+        for (JsonNode r : rows) {
+            if (!appNo.isEmpty() && appNo.equals(r.path("appendixContractNo").asText())) return r;
+        }
+        for (JsonNode r : rows) { // fallback: cùng HĐ, phiếu còn đang chờ
+            if (!hd.isEmpty() && hd.equals(r.path("contractNo").asText()) && !"205".equals(r.path("statusCode").asText())) return r;
+        }
+        return null;
+    }
+
+    private JsonNode ptsDeployById(long ptsId, String cookies) {
+        JsonNode d = ptsOk(pts.call("POST", "deploy/GetDeployOrFilterById", cookies, Map.of("deployId", ptsId, "serviceSupportCode", "10")),
+            "PTS GetDeployOrFilterById").path("data");
+        return d.isArray() ? d.path(0) : d;
+    }
+
+    private static Map<String, Object> ptsSupporter(JsonNode emp, String ptsUser) {
+        JsonNode partner = null, block = null, employee = null;
+        outer:
+        for (JsonNode p : emp.path("partners")) for (JsonNode bl : emp.path("blocks")) {
+            if (bl.path("partnerId").asInt() != p.path("partner").asInt()) continue;
+            for (JsonNode e : emp.path("employees"))
+                if (e.path("partnerId").asInt() == p.path("partner").asInt() && e.path("blockId").asInt() == bl.path("id").asInt()) {
+                    partner = p; block = bl; employee = e; break outer;
+                }
+        }
+        if (employee == null) outer2:
+        for (JsonNode p : emp.path("partners")) for (JsonNode bl : emp.path("blocks")) {
+            if (bl.path("partnerId").asInt() != p.path("partner").asInt()) continue;
+            for (JsonNode e : emp.path("employees"))
+                if (e.path("partnerId").asInt() == p.path("partner").asInt()) { partner = p; block = bl; employee = e; break outer2; }
+        }
+        if (employee == null) throw new GeneratorException("PTS: không có nhân sự nào để phân công");
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("partnerid", partner.path("partner").asInt()); s.put("partnercode", partner.path("code").asInt());
+        s.put("partnername", partner.path("supporter").asText()); s.put("partnerownertype", partner.path("ownerType").asInt());
+        s.put("blockid", block.path("id").asInt()); s.put("blockname", block.path("subName").asText());
+        s.put("accountid", employee.path("codeEmployee").asText()); s.put("accountinside", employee.path("insideAccount").asText());
+        s.put("accountemail", employee.path("email").asText()); s.put("emptypecode", "802");
+        s.put("createdat", LocalDateTime.now().format(DT)); s.put("createdby", ptsUser);
+        return s;
+    }
+
+    private static JsonNode ptsOk(PtsApiSupport.Result r, String what) {
+        JsonNode j = r.json();
+        if (!r.ok() || j == null || (j.has("result") && !j.path("result").path("succeeded").asBoolean(true)))
+            throw new GeneratorException(what + " lỗi HTTP " + r.status() + ": " + (j == null ? "" : j.path("messages").toString()));
+        return j;
+    }
+
+    private static String txt(JsonNode n, String f) { return n.path(f).isNull() ? null : n.path(f).asText(null); }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new GeneratorException("Bị ngắt"); }
     }
 
     /** Tìm phiếu triển khai: duyệt danh sách (mới nhất trước), khớp mã triển khai / mã địa chỉ / tiền tố mã phiếu ĐK / số HĐ / số PL. */

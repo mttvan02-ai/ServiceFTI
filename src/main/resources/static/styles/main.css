@@ -525,3 +525,28 @@ code, pre, .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
 /* LL Bước 3 — danh sách Mã khảo sát tick chọn */
 .ll-codes-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; margin-bottom: 10px; }
 .ll-codes-list .ll-check { margin: 2px 0; }
+
+/* ── LL: thanh tiến trình theo bước ("Chạy tới") + thanh tổng luồng ── */
+.ll-stagewrap { margin: 6px 0 10px; }
+.ll-stagebar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ll-stage { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 5px; border-radius: 999px;
+  border: 1px solid var(--ink-700); background: var(--ink-900); color: var(--ink-100); font-size: 12px; line-height: 1.2; cursor: default; transition: opacity .15s, border-color .15s, background .15s; }
+.ll-stagebar.is-selectable .ll-stage, .ll-pipe .ll-stage { cursor: pointer; }
+.ll-stage:disabled { opacity: 1; }
+.ll-stage-dot { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--ink-700); color: var(--ink-100); font-size: 11px; font-weight: 600; }
+.ll-stage-sep { width: 14px; height: 2px; background: var(--ink-700); border-radius: 2px; }
+.ll-stage.is-off { opacity: .38; }
+.ll-stage.is-stop { border-color: #4f8cff; box-shadow: 0 0 0 1px #4f8cff inset; }
+.ll-stage.is-alt { border-style: dashed; margin-left: 10px; }
+.ll-stage.is-run .ll-stage-dot { background: #d9a400; color: #111; animation: llpulse 1s ease-in-out infinite; }
+.ll-stage.is-ok .ll-stage-dot { background: #2fa866; color: #fff; }
+.ll-stage.is-ok { border-color: #2fa866; }
+.ll-stage.is-err .ll-stage-dot { background: #e0524a; color: #fff; }
+.ll-stage.is-err { border-color: #e0524a; }
+.ll-stage.is-skip .ll-stage-dot { background: #6b6b76; color: #fff; }
+.ll-stagebar-hint { font-size: 12px; color: var(--ink-300); margin-top: 4px; }
+.ll-pipe-wrap { padding-bottom: 0; }
+.ll-pipe .ll-stage { font-size: 13px; padding: 6px 12px 6px 6px; }
+.autoflow-line.is-muted { color: #8a8a96; }
+@keyframes llpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }

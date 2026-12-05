@@ -175,6 +175,13 @@ public class LlApproveSurveyGenerator implements Generator {
         String today = LocalDate.now().toString();
         List<Map<String, Object>> results = new ArrayList<>();
         List<Integer> work = new ArrayList<>(ids);
+        // subscriptionCode=ROTATE ("5 phương án"): các phiếu ONNET của cùng mã lần lượt nhận Hạ tầng FTI → TIN → PNC
+        // (theo thứ tự id tăng dần = thứ tự địa chỉ tạo ở Bước 2); OFFNET vẫn tự ép ISP Khác (604).
+        boolean rotate = "ROTATE".equalsIgnoreCase(opt(p, "subscriptionCode", "611"));
+        if (rotate) java.util.Collections.sort(work);
+        String[] rotateUnits = {"611", "602", "603"};
+        int onnetSeq = 0;
+        Map<Integer, String> rotAssigned = new java.util.HashMap<>();
         java.util.Set<Integer> retried = new java.util.HashSet<>();
         for (int wi = 0; wi < work.size(); wi++) {
             int id = work.get(wi);
@@ -186,12 +193,20 @@ public class LlApproveSurveyGenerator implements Generator {
                 JsonNode addr = d.path("registrationAddress");
                 r.put("surveyCode", sv.path("code").asText());
                 r.put("registrationCode", d.path("registration").path("code").asText());
+                int chT = addr.path("channelTypeCode").asInt(0);
+                String rotUnit = null;
+                if (rotate && chT == 6100) {
+                    if (!rotAssigned.containsKey(id)) rotAssigned.put(id, rotateUnits[onnetSeq++ % rotateUnits.length]);
+                    rotUnit = rotAssigned.get(id);
+                }
+                r.put("channelType", chT);
                 if (SUCCESS.equals(sv.path("finalStatusCode").asText())) {
                     r.put("status", "Đã Thành công từ trước — bỏ qua");
                     results.add(r);
                     continue;
                 }
-                String subCode = opt(p, "subscriptionCode", "611");
+                String subCode = rotate ? (rotUnit != null ? rotUnit : "604") : opt(p, "subscriptionCode", "611");
+                r.put("unit", subCode);
                 // Phiếu OFFNET - ISP Khác (channelTypeCode 6101 qua hạ tầng FPT / 6102 không qua) trên UI chỉ có
                 // đơn vị "ISP Khác" (604). Gọi API thiếu subscriptionCode trước đây làm phiếu OFFNET bị duyệt như
                 // ONNET (Hạ tầng FTI + Access + Core) mà không lỗi — tự ép 604 cho đúng luồng UI.
@@ -417,9 +432,10 @@ public class LlApproveSurveyGenerator implements Generator {
     private void bookPort(int id, JsonNode addr, Map<String, Object> p, String token, List<String> log) {
         String latS = Params.optString(p, "bookPortLat", ""), lngS = Params.optString(p, "bookPortLng", "");
         boolean hcm = addr.path("locationId").asInt(0) == 8;
-        double lat = latS.isBlank() ? (hcm ? 10.7769 : 21.0285) : Double.parseDouble(latS.trim());
-        double lng = lngS.isBlank() ? (hcm ? 106.7009 : 105.8542) : Double.parseDouble(lngS.trim());
-        String q = "lat=" + lat + "&lng=" + lng + "&locationId=" + addr.path("refLocationId").asInt()
+        double lat = latS.isBlank() ? (hcm ? 10.7725 : 21.0285) : Double.parseDouble(latS.trim());
+        double lng = lngS.isBlank() ? (hcm ? 106.6980 : 105.8542) : Double.parseDouble(lngS.trim());
+        // map-ports (Portnet) nhận locationId vùng (HCM 8 / HN 4) — refLocationId (vd 76) luôn trả "Không có Hạ tầng".
+        String q = "lat=" + lat + "&lng=" + lng + "&locationId=" + addr.path("locationId").asInt()
             + "&districtId=" + addr.path("districtId").asLong() + "&wardId=" + addr.path("wardId").asLong()
             + "&fullAddressVN=" + URLEncoder.encode(addr.path("address").asText(""), StandardCharsets.UTF_8);
         LlSmApiSupport.Result mr = api.call("GET", "surveys/map-ports?" + q, token, null);
