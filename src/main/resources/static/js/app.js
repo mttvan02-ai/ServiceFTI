@@ -2391,7 +2391,8 @@
     //   { bgdEmail, cmEmail, addLine, svcLabel }. Tái dùng generator chung:
     //   registration.approve-bms (BGĐ) · cskh.cm-execute (new-CM/DEM) · registration.approve-cm (sync).
     async function runSmAutoApprove(opportunityId, opts) {
-      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true } = opts;
+      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true,
+              autoCompleteDeploy = false, deployUserEmail = null } = opts;
 
       // ── Bước 1: BGĐ duyệt ──────────────────────────────────────────────────
       const bgdLine = addLine();
@@ -2454,6 +2455,7 @@
       }
 
       // ── Chạy từng CMR code ─────────────────────────────────────────────────
+      const contractNosForDeploy = [];
       for (const regCode of regCodes) {
         // new-CM execute: tạo HĐ, trigger DEM approval, sync DEM→BMS
         const execLine = addLine();
@@ -2466,6 +2468,7 @@
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
             : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'}`;
           newCmDone = true;
+          if (d.contractNo) contractNosForDeploy.push(d.contractNo);
         } catch (err) {
           execLine.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err);
           execLine.classList.add('is-error');
@@ -2485,6 +2488,58 @@
           } catch (err) {
             syncLine.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (err.message || err);
             syncLine.classList.add('is-error');
+          }
+        }
+      }
+
+      // ── Bước 5: Hoàn tất phiếu triển khai (optional, ngưởi thực hiện = deployUser) ──
+      if (autoCompleteDeploy && deployUserEmail) {
+        const deployUserLine = addLine();
+        deployUserLine.textContent = `⏳ Lấy SM token người thực hiện (${deployUserEmail})…`;
+        let smToken;
+        try {
+          const resp = await api.generate('auth.get-sm-token-api', { username: deployUserEmail, password: DEFAULT_OTP_PASSWORD });
+          smToken = resp.result.data.accessToken || resp.result.data.smToken;
+          if (!smToken) throw new Error('response không có accessToken');
+          deployUserLine.textContent = `✓ SM token người thực hiện OK (${deployUserEmail})`;
+        } catch (err) {
+          deployUserLine.textContent = '✗ Lấy SM token lỗi (bỏ qua hoàn tất): ' + (err.message || err);
+          deployUserLine.classList.add('is-error');
+          return;
+        }
+
+        // Tìm deployCodes theo contractNo (lấy từ bước new-CM). API search = số HĐ ra chính xác.
+        if (contractNosForDeploy.length === 0) {
+          addLine().textContent = '⚠ Không có số HĐ từ bước new-CM → bỏ qua hoàn tất triển khai';
+          return;
+        }
+        for (const contractNo of contractNosForDeploy) {
+          const lookupLine = addLine();
+          lookupLine.textContent = `⏳ Tìm deployCode ${svcLabel} theo HĐ ${contractNo}…`;
+          let deployCodes = [];
+          try {
+            const r = await api.generate('sm.sd.list-deploys', { smToken, search: contractNo });
+            deployCodes = r.result.data.deployCodes || [];
+            lookupLine.textContent = `✓ Tìm thấy ${deployCodes.length} phiếu triển khai: ${deployCodes.join(', ')}`;
+          } catch (err) {
+            lookupLine.textContent = `✗ Lookup deploys lỗi: ` + (err.message || err);
+            lookupLine.classList.add('is-error');
+            continue;
+          }
+
+          for (const deployCode of deployCodes) {
+            const cLine = addLine();
+            cLine.textContent = `⏳ Hoàn tất phiếu triển khai ${deployCode}…`;
+            try {
+              const resp = await api.generate('sm.sd.complete-deploy', { smToken, deployCode });
+              const d = resp.result.data;
+              cLine.textContent = d.skipped
+                ? `✓ ${deployCode} đã hoàn tất trước — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`
+                : `✓ ${deployCode} HOÀN TẤT — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'} (${d.resultName})`;
+            } catch (err) {
+              cLine.textContent = `✗ Hoàn tất ${deployCode} lỗi: ` + (err.message || err);
+              cLine.classList.add('is-error');
+            }
           }
         }
       }
@@ -2800,8 +2855,10 @@
     const sdTechEmail = UI.h('input', { class: 'app-input', type: 'text', placeholder: 'email kỹ thuật' });
     const sdTechPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345855458' });
     const autoApproveSd = UI.h('input', { type: 'checkbox', checked: true });
+    const autoCompleteDeploySd = UI.h('input', { type: 'checkbox', checked: false });
     const sdBgdApprover = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width:160px;display:inline-block;' });
     const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
+    const sdDeployUser  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
     const statusSd = UI.h('div', { class: 'gen-status' });
     function addLineSd() { const p = UI.h('p', { class: 'log-line' }); statusSd.appendChild(p); return p; }
     const sdHint = UI.h('div', { class: 'hint', style: 'margin-bottom:8px;' }, '');
@@ -2939,6 +2996,8 @@
               bgdEmail: toLoginEmail(sdBgdApprover.value.trim()),
               cmEmail: toLoginEmail(sdCmApprover.value.trim()),
               addLine: addLineSd, svcLabel: meta.label,
+              autoCompleteDeploy: autoCompleteDeploySd.checked,
+              deployUserEmail: toLoginEmail(sdDeployUser.value.trim()),
             });
           }
         } catch (err) {
@@ -2981,6 +3040,11 @@
         UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
           field('BGĐ duyệt', sdBgdApprover),
           field('DEM/CM ghi nhận', sdCmApprover))),
+      UI.h('label', { class: 'd-block', style: 'margin-top: 10px;' },
+        UI.h('div', { class: 'hint', style: 'margin-bottom: 6px;' },
+          autoCompleteDeploySd, ' Tick triển khai hoàn tất (sau DEM/CM → Phân công + Hoàn tất phiếu triển khai, lấy số HĐ)'),
+        UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
+          field('Người thực hiện triển khai', sdDeployUser))),
       statusSd);
     // ── end SD generic form ──────────────────────────────────────────────────────
 
