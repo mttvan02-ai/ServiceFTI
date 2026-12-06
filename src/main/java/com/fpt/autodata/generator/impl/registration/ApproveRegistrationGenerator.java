@@ -69,6 +69,9 @@ public class ApproveRegistrationGenerator implements Generator {
                         .hint("override only for a different environment"),
                 ParamSpec.text("opportunityId").label("Mã cơ hội").required()
                         .placeholder("CH00084099"),
+                ParamSpec.number("targetRegistrationId").label("Registration ID cần duyệt (0=duyệt tất cả)")
+                        .defaultValue(0)
+                        .hint("Khi cơ hội có nhiều dịch vụ, chỉ duyệt YCTHD của 1 dịch vụ đã tạo. Để 0 = duyệt mọi registration PENDING (backward compat)."),
                 ParamSpec.text("reason").label("Ý kiến phê duyệt")
                         .defaultValue("Phe duyet tu dong qua tool")
         );
@@ -79,6 +82,7 @@ public class ApproveRegistrationGenerator implements Generator {
         String bearerToken = Params.requireString(p, "bearerToken");
         String baseUrl = Params.optString(p, "baseUrl", properties.getApi().getBaseUrl()).replaceAll("/$", "");
         String opportunityId = Params.requireString(p, "opportunityId");
+        int targetRegistrationId = (int) Params.optInt(p, "targetRegistrationId", 0);
         String reason = Params.optString(p, "reason", "Phe duyet tu dong qua tool");
 
         long t0 = System.currentTimeMillis();
@@ -98,6 +102,12 @@ public class ApproveRegistrationGenerator implements Generator {
         for (JsonNode svc : services) {
             int registrationId = svc.path("registrationId").asInt(0);
             if (registrationId == 0) continue; // service without a registration yet — nothing to approve
+            // Nếu truyền targetRegistrationId > 0 thì chỉ duyệt đúng registration đó,
+            // tránh race approve nhầm dịch vụ khác trong cùng opportunity.
+            if (targetRegistrationId > 0 && registrationId != targetRegistrationId) {
+                trace(log, "registrationId " + registrationId + " != target " + targetRegistrationId + " — bỏ qua");
+                continue;
+            }
             // bgdApprovalStatus null/missing = cơ hội mới chỉ CẤP registrationId cho service
             // nhưng CHƯA tạo YCHD (hay gặp ở cơ hội nhiều dịch vụ, chỉ tạo YCHD 1 cái).
             // KHÔNG được coi null = PENDING rồi gọi duyệt — bản ghi rỗng sẽ trả

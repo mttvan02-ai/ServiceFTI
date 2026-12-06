@@ -280,8 +280,14 @@ public class InsertSmSdRegistrationGenerator implements Generator {
             trace(log, "SM SD POST /registrations OK");
         } else {
             String smMsg = smResp != null ? smResp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
-            trace(log, "SM SD NOTOK: " + smMsg);
-            throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
+            // Idempotency: nếu registration đã tồn tại thì bỏ qua insert, tiếp tục BMS/approve
+            if (smMsg != null && (smMsg.contains("đã tồn tại") || smMsg.contains("already exist"))) {
+                trace(log, "SM SD đã tồn tại refCode " + refCode + " — bỏ qua insert, tiếp tục bước BMS");
+                smResult = "sm-skip-already-exists: " + smMsg;
+            } else {
+                trace(log, "SM SD NOTOK: " + smMsg);
+                throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
+            }
         }
 
         // ── Step 2: BMS v2 — POST /registration/{registrationId} ─────────────────
