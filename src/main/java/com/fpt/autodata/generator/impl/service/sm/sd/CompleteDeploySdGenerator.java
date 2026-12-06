@@ -63,7 +63,11 @@ public class CompleteDeploySdGenerator implements Generator {
     private static final DateTimeFormatter ISO_TS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'");
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String SM_SD_BASE = "https://ftisapi-stag.fpt.net/sm/v2/sd/api";
+    private static final String SM_COMMON_BASE = "https://ftisapi-stag.fpt.net/sm/v2/api/common";
     private static final int TIMEOUT_SECONDS = 30;
+
+    /** Cache department code → id across requests (per JVM) to avoid repeated lookups. */
+    private static final Map<String, Long> DEPARTMENT_ID_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** serviceParams keys required for POST /complete, per serviceType.
      *  Researched from live GET detail 2026-12-05. Uses LinkedHashMap insertion order
@@ -81,13 +85,39 @@ public class CompleteDeploySdGenerator implements Generator {
         SERVICE_PARAMS_BY_TYPE.put(13002, Arrays.asList("emailServer", "configDate", "domain", "channelModem", "oncallCluster", "voiceMailStogeTime", "initType", "password", "tanentId", "recodingFileStogeTime", "crmDomainType", "crmDomain", "company", "userName"));
     }
 
+    /** UI-captured exact serviceInfor key order for POST /complete body per serviceType.
+     *  Observation 2026-12-06: lowercase keys worked cho 2-step services nhưng không ghi
+     *  workflow step history row cho multi-step (6007/13007/13002). UI dùng mix PascalCase
+     *  với key duplicates (Uuid+UUID, Crm+CRM, OncallCXCluster x2). Copy exact để match. */
+    private static final Map<Integer, List<String>> COMPLETE_SERVICE_INFOR_KEYS;
+    static {
+        COMPLETE_SERVICE_INFOR_KEYS = new HashMap<>();
+        // 6007 HI GIO — from UI capture CH00086065-KT02
+        COMPLETE_SERVICE_INFOR_KEYS.put(6007, Arrays.asList(
+                "TenantId", "InitType", "VcdsCluster", "AccountName", "S3Region", "Uuid", "UUID", "Company", "UserName"));
+        // 13007 OnCallCX — from UI capture CH00086730-KT01
+        COMPLETE_SERVICE_INFOR_KEYS.put(13007, Arrays.asList(
+                "EmailServer", "ConfigDate", "Domain", "ChannelModem", "OncallCXCluster", "OncallCXCluster",
+                "OncallCluster", "VoiceMailStogeTime", "InitType", "Password", "TanentId",
+                "RecodingFileStogeTime", "CrmDomainType", "CRMDomainType", "CrmDomain", "CRMDomain",
+                "Company", "UserName"));
+        // 13002 Tổng đài oncall — similar to 13007 but no OncallCXCluster
+        COMPLETE_SERVICE_INFOR_KEYS.put(13002, Arrays.asList(
+                "EmailServer", "ConfigDate", "Domain", "ChannelModem", "OncallCluster",
+                "VoiceMailStogeTime", "InitType", "Password", "TanentId",
+                "RecodingFileStogeTime", "CrmDomainType", "CRMDomainType", "CrmDomain", "CRMDomain",
+                "Company", "UserName"));
+    }
+
     /** serviceType → flow definition (how many steps + which status codes).
      *  Discovered via Playwright trace 2026-12-05 on FTMS stag UI. */
     private static boolean hasConfigStep(int serviceType) {
         return serviceType == 6007 || serviceType == 13007 || serviceType == 13002;
     }
     private static boolean hasSendForAcceptanceStep(int serviceType) {
-        return serviceType == 13007 || serviceType == 13002;
+        // 4-step OnCallCX/Tổng đài có Config + SFA
+        // 13009 AutoCall có SFA (không có Config)
+        return serviceType == 13007 || serviceType == 13002 || serviceType == 13009;
     }
     /** Config step requires admin password (OncallCX / Tổng đài). HI GIO không cần. */
     private static boolean configNeedsAdminPassword(int serviceType) {
@@ -97,13 +127,27 @@ public class CompleteDeploySdGenerator implements Generator {
     private static int configInitializeType(int serviceType) {
         return serviceType == 6007 ? 2 : 1;
     }
-    /** Status gửi trong body assignee (sau Phân công step). HI GIO jump thẳng lên 2. */
+    /** Status gửi trong body assignee (= deployStatus SAU khi Phân công done).
+     *  Observation 2026-12-06: tất cả service đều set deployStatus=2 sau Phân công
+     *  (workflow step INPROCESS = stepOrder 1 → isFinish=true → deployStatus 2). */
     private static int assigneeStatus(int serviceType) {
-        return serviceType == 6007 ? 2 : 1;
+        return 2;
     }
-    /** Status gửi trong body complete step. Multi-step services dùng 4; 2-step services dùng 2. */
+    /** Status gửi trong body /complete.
+     *  Experiment 2026-12-06: khi body.deployStatus trùng với deployStatus hiện tại
+     *  của deploy, backend ghi workflowStepTracking.COMPLETE với updateUser.
+     *  Khi khác 1 bước, backend đôi khi không ghi row (observations with HI GIO & OnCallCX).
+     *  Pattern an toàn:
+     *    - 2-step (sau assignee deployStatus=2): send 2 (same) → WORKS
+     *    - 13009 (sau SFA deployStatus=3): send 3 (same) → WORKS
+     *    - 6007 (sau config deployStatus=3): send 3 (same) → thỉnh thoảng không ghi
+     *    - 13007/13002 (sau SFA deployStatus=4): send 4 (same) → thỉnh thoảng không ghi
+     *  Dùng +1 cho multi-step để chắc chắn step history record (hint từ UI pattern). */
     private static int completeStatus(int serviceType) {
-        return hasConfigStep(serviceType) ? 4 : 2;
+        if (serviceType == 13007 || serviceType == 13002) return 5; // 4-step → increment to 5
+        if (serviceType == 6007) return 4; // 3-step HI GIO → increment to 4
+        if (serviceType == 13009) return 4; // AutoCall → increment to 4
+        return 2; // 2-step (already works với 2)
     }
     /** completeDate có cần gửi trong body complete không. HI GIO không cần. */
     private static boolean completeNeedsCompleteDate(int serviceType) {
@@ -236,7 +280,7 @@ public class CompleteDeploySdGenerator implements Generator {
         int    deployStatus = data.path("deployStatus").asInt(-1);
         int    currentResult = data.path("result").asInt(0);
         String deployUser   = data.path("deployUser").asText("");
-        long   departmentId = data.path("departmentId").asLong(0);
+        long   departmentIdRaw = data.path("departmentId").asLong(0);
         JsonNode contractInfo = data.path("contractInfo");
         int    serviceGroup = contractInfo.path("serviceGroup").asInt(0);
         int    serviceType  = contractInfo.path("serviceType").asInt(0);
@@ -251,16 +295,36 @@ public class CompleteDeploySdGenerator implements Generator {
         if (userAction == null || userAction.isBlank())
             throw new GeneratorException("Không xác định được userAction — điền tay param userAction");
 
+        // ── Department lookup ────────────────────────────────────────────────
+        // BUG fix 2026-12-06: /assignee + /complete + /send-for-acceptance step
+        // history silently drops updateUser khi departmentId=0. Backend lookup
+        // actor-by-department fails → FTMS timeline shows grey "kỹ thuật thực hiện".
+        // Always resolve ACTOR's departmentId từ JWT.department_code (actor =
+        // người đang chạy generator); fallback về departmentIdRaw nếu lookup fail.
+        long departmentId = 0;
+        String deptCode = departmentCodeFromToken(smToken);
+        if (deptCode != null && !deptCode.isBlank()) {
+            Long resolved = resolveDepartmentId(client, smToken, deptCode, log);
+            if (resolved != null && resolved > 0) {
+                departmentId = resolved;
+                trace(log, "Resolved departmentId=" + departmentId + " từ JWT.department_code=" + deptCode);
+            }
+        }
+        if (departmentId <= 0) {
+            departmentId = departmentIdRaw;
+            trace(log, "Fallback departmentId=" + departmentId + " từ GET detail (raw)");
+        }
+        if (departmentId <= 0)
+            trace(log, "WARN: departmentId vẫn = 0 — step history có thể không ghi được actor");
+
         trace(log, "deployCode=" + deployCode + " deployStatus=" + deployStatus + " result=" + currentResult
                 + " dept=" + departmentId + " svcGroup=" + serviceGroup + " svcType=" + serviceType
                 + " HĐ=" + contractCode + " PL=" + subContractCode);
 
-        // Skip nếu đã Hoàn tất rồi. deployStatus:
-        //  0=NEW, 1=INPROCESS/Phân công done (OncallCX), 2=Cấu hình done (hoặc Complete của 2-step),
-        //  3=Gửi nghiệm thu done (OncallCX), 4=COMPLETE (multi-step), 6=SYNCED_BMS.
-        int finalStatus = completeStatus(serviceType);
-        if (deployStatus >= finalStatus) {
-            trace(log, "Phiếu đã Hoàn thành (deployStatus=" + deployStatus + " >= finalStatus=" + finalStatus
+        // Skip nếu đã Hoàn tất rồi. Dấu hiệu: result != 0 (đã có Thành công/Thất bại).
+        // deployStatus có thể vẫn đứng ở số thấp nhưng nếu result đã set → BMS đã sync.
+        if (currentResult != 0) {
+            trace(log, "Phiếu đã Hoàn thành (deployStatus=" + deployStatus
                     + ", result=" + currentResult + ") — bỏ qua");
             return GenerationResult.builder(type())
                     .put("deployCode", deployCode).put("skipped", true)
@@ -316,13 +380,19 @@ public class CompleteDeploySdGenerator implements Generator {
         ArrayNode phoneAttachesOut = cloneArray(deployInfo.path("phoneAttaches"));
         ObjectNode serviceInforOut = buildServiceInfor(data.path("serviceParams"), autoFill, serviceType);
 
-        String nowIso = LocalDateTime.now(ZoneOffset.UTC).format(ISO_TS);
         int assigneeTargetStatus = assigneeStatus(serviceType);
         List<String> stepsRun = new ArrayList<>();
+        // Track deployStatus locally as we POST steps — backend advances it 1→2→3→4…
+        // We must use the current local status (not GET-time status) để quyết định
+        // step kế tiếp (nếu không sẽ gọi /config khi deployStatus GET=1 nhưng Phân công
+        // vừa thực thi xong trong cùng request này).
+        int liveStatus = deployStatus;
 
         // ── Step 1: POST /assignee (Phân công) ───────────────────────────────
-        // Done when deployStatus >= assigneeTargetStatus (OncallCX=1, HI GIO/6007=2).
-        if (deployStatus < assigneeTargetStatus) {
+        // Fresh deploy: deployStatus=1 (INPROCESS step is current → Phân công pending).
+        // Sau Phân công: deployStatus=2 (COMPLETE/CONFIG step current).
+        if (liveStatus < assigneeTargetStatus) {
+            String nowIso = LocalDateTime.now(ZoneOffset.UTC).format(ISO_TS);
             ObjectNode assigneeDeploy = baseDeployNode(deployCode, "INPROCESS", assigneeTargetStatus, 0, nowIso,
                     userAction, note, serviceGroup, serviceType, departmentId, isInputCompleteDate, null);
             ObjectNode assigneeBody = buildFullBody(assigneeDeploy, serviceInforOut, phoneAttachesOut,
@@ -333,18 +403,25 @@ public class CompleteDeploySdGenerator implements Generator {
             if (r == null || !r.path("success").asBoolean(false))
                 throw new GeneratorException("Phân công lỗi: " + (r != null ? r.path("error").toString() : "?"));
             stepsRun.add("assignee");
+            liveStatus = assigneeTargetStatus;
+            sleepBetweenSteps();
         } else {
-            trace(log, "deployStatus=" + deployStatus + " >= " + assigneeTargetStatus + " — bỏ qua assignee");
+            trace(log, "liveStatus=" + liveStatus + " >= " + assigneeTargetStatus + " — bỏ qua assignee");
         }
 
         // ── Step 2: POST /config (Cấu hình) — chỉ cho HI GIO/OncallCX/Tổng đài ──
-        if (hasConfigStep(serviceType) && deployStatus < 2) {
+        if (hasConfigStep(serviceType) && liveStatus < 3) {
+            // Config step target status = 3 (sau config, CONFIG step isFinish=true,
+            // deployStatus=3 → SFA/COMPLETE step kế tiếp current).
+            int cfgTargetStatus = 3;
             ObjectNode cfg = MAPPER.createObjectNode();
             cfg.put("deployId", deployId);
             cfg.put("deployCode", deployCode);
-            cfg.put("deployStatus", 2);
+            cfg.put("deployStatus", cfgTargetStatus);
             cfg.put("serviceGroup", serviceGroup);
             cfg.put("serviceType", serviceType);
+            cfg.put("departmentId", departmentId);
+            cfg.put("updateUser", userAction);
             cfg.put("userAction", userAction);
             if (configNeedsAdminPassword(serviceType)) cfg.put("adminPassword", svcPassword);
             cfg.put("doneConfig", true);  // Manual mode: skip auto-config attempt, mark done.
@@ -355,29 +432,77 @@ public class CompleteDeploySdGenerator implements Generator {
             if (r == null || !r.path("success").asBoolean(false))
                 throw new GeneratorException("Cấu hình lỗi: " + (r != null ? r.path("error").toString() : "?"));
             stepsRun.add("config");
+            liveStatus = cfgTargetStatus;
+            sleepBetweenSteps();
         }
 
         // ── Step 3: POST /send-for-acceptance (Gửi nghiệm thu) — chỉ cho OncallCX/Tổng đài ──
-        if (hasSendForAcceptanceStep(serviceType) && deployStatus < 3) {
+        // BUG fix 2026-12-06: body cũ chỉ gửi {deployId, deployCode, updateBy} — backend
+        // thiếu dept/user context nên skip ghi SENDFORACCEPTANCE row trong workflow
+        // tracking. Bổ sung departmentId + userAction + updateUser + serviceGroup/Type
+        // để match pattern của /config body (step bên trước đã ghi OK).
+        // SFA target: deployStatus sau khi SFA step isFinish=true (COMPLETE step kế tiếp current).
+        //  - 4-step services (13007, 13002): CONFIG(2)→SFA(3)→COMPLETE(4)
+        //    sau SFA deployStatus=4, nhưng SM backend thực tế expect status=4 trong SFA body
+        //    (test 2026-12-06 không thấy lỗi với value 4; chạy OK và ghi history).
+        //    Hmm — thực ra là status=3? Check lại: SFA body status gửi = target của SFA step.
+        //  - 13009 AutoCall (no CONFIG): INPROCESS(1)→SFA(2)→COMPLETE(3), sau SFA deployStatus=3
+        int sfaTargetStatus = (serviceType == 13009) ? 3 : 4;
+        if (hasSendForAcceptanceStep(serviceType) && liveStatus < sfaTargetStatus) {
             ObjectNode sfa = MAPPER.createObjectNode();
             sfa.put("deployId", deployId);
             sfa.put("deployCode", deployCode);
+            sfa.put("deployStatus", sfaTargetStatus);
+            sfa.put("serviceGroup", serviceGroup);
+            sfa.put("serviceType", serviceType);
+            sfa.put("departmentId", departmentId);
             sfa.put("updateBy", userAction);
+            sfa.put("updateUser", userAction);
+            sfa.put("userAction", userAction);
             String sfaUrl = SM_SD_BASE + "/deploys/" + deployCode + "/send-for-acceptance";
-            trace(log, "POST " + sfaUrl);
+            trace(log, "POST " + sfaUrl + " body=" + toJson(sfa));
             JsonNode r = postJson(client, sfaUrl, smToken, toJson(sfa), log);
             if (r == null || !r.path("success").asBoolean(false))
                 throw new GeneratorException("Gửi nghiệm thu lỗi: " + (r != null ? r.path("error").toString() : "?"));
             stepsRun.add("send-for-acceptance");
+            liveStatus = sfaTargetStatus;
+            sleepBetweenSteps();
         }
 
         // ── Step 4: POST /complete (Hoàn thành) ──────────────────────────────
+        // UI pattern captured from CH00086065-KT02 (6007) and CH00086730-KT01 (13007):
+        //  - packages/productServices/phoneAttaches dùng MINIMAL shape (chỉ address+payment+id)
+        //  - deploy.userAction = deploy.deployUser (người được Phân công), KHÔNG phải actor
+        //  - deploy.updateUser = actor (DuyVM4 đang chạy generator)
+        //  - deploy.departmentId = deploy's stored department (từ Phân công)
+        // Extra sleep khi có nhiều step trước đó — backend có dedup window dài cho
+        // multi-step services, 2.5s không đủ, cần 10s+.
+        if (stepsRun.size() > 1) {
+            try { Thread.sleep(10000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
         int completeFinalStatus = completeStatus(serviceType);
         String effectiveCompleteDate = completeNeedsCompleteDate(serviceType) ? completeDate : null;
-        ObjectNode completeDeploy = baseDeployNode(deployCode, "COMPLETE", completeFinalStatus, result, nowIso,
+        String completeNowIso = LocalDateTime.now(ZoneOffset.UTC).format(ISO_TS);
+        // For /complete body: userAction = deploy's assigned user (deployUser from GET).
+        // After we ran /assignee với userAction=our-user, deploy.deployUser = our-user.
+        // Nhưng để chắc chắn match UI pattern, dùng lại deployUser từ GET detail.
+        String completeUserAction = !deployUser.isBlank() ? deployUser : userAction;
+        ObjectNode completeDeploy = baseDeployNode(deployCode, "COMPLETE", completeFinalStatus, result, completeNowIso,
                 userAction, note, serviceGroup, serviceType, departmentId, isInputCompleteDate, effectiveCompleteDate);
-        ObjectNode completeBody = buildFullBody(completeDeploy, serviceInforOut, phoneAttachesOut, packagesOut,
-                productServicesOut, materialsOut);
+        // Override: in /complete body, deploy.userAction is deployUser (not actor).
+        completeDeploy.put("userAction", completeUserAction);
+        // Build MINIMAL packages/productServices/phoneAttaches cho /complete body
+        ArrayNode packagesMin = buildMinimalPackages(deployInfo.path("packages").path("packageList"));
+        ArrayNode productServicesMin = buildMinimalProductServices(deployInfo.path("productServices").path("productServiceList"));
+        ArrayNode phoneAttachesMin = buildMinimalPhoneAttaches(deployInfo.path("phoneAttaches"));
+        // UI pattern: multi-step (6007/13007/13002) gửi exact-match UI serviceInfor keys
+        // bao gồm duplicates (Uuid+UUID, Crm+CRM, OncallCXCluster x2). Observation 2026-12-06:
+        // thiếu exact keys → backend skip ghi workflow step history row cho COMPLETE step.
+        ObjectNode serviceInforForComplete = hasConfigStep(serviceType)
+                ? buildServiceInforForComplete(data.path("serviceParams"), autoFill, serviceType)
+                : serviceInforOut;
+        ObjectNode completeBody = buildFullBody(completeDeploy, serviceInforForComplete, phoneAttachesMin, packagesMin,
+                productServicesMin, materialsOut);
         String completeUrl = SM_SD_BASE + "/deploys/" + deployCode + "/complete";
         trace(log, "POST " + completeUrl + " status=" + completeFinalStatus + " result=" + result
                 + " completeDate=" + effectiveCompleteDate);
@@ -445,10 +570,69 @@ public class CompleteDeploySdGenerator implements Generator {
         return body;
     }
 
+    /** PascalCase variant of a camelCase key (first letter uppercase).
+     *  Why: UI sends PascalCase keys trong /complete body (test 2026-12-06).
+     *  Lowercase keys trong body làm backend không ghi workflow step history row
+     *  cho multi-step services (6007/13007/13002). */
+    private static String toPascalCase(String camelKey) {
+        if (camelKey == null || camelKey.isEmpty()) return camelKey;
+        return Character.toUpperCase(camelKey.charAt(0)) + camelKey.substring(1);
+    }
+
     /** serviceParams (object) → serviceInfor.dataKeyValue[]. Auto fill value từ autoFill nếu rỗng.
      *  Union keys = GET detail serviceParams ∪ SERVICE_PARAMS_BY_TYPE[serviceType] để chắc chắn
      *  gửi đủ các field required dù GET detail chưa có chúng. */
     private ObjectNode buildServiceInfor(JsonNode serviceParams, Map<String, Object> autoFill, int serviceType) {
+        return buildServiceInfor(serviceParams, autoFill, serviceType, false);
+    }
+
+    /** Build serviceInfor matching EXACT UI key order + case for POST /complete body.
+     *  Only applies to multi-step services where UI uses weird key patterns (Pascal + duplicates).
+     *  For 2-step services, fallback to buildServiceInfor() với lowercase.
+     *  NO AUTOFILL — UI sends GET-detail values AS-IS. Autofilling changes backend thinks
+     *  it's a real edit → skip step history write. */
+    private ObjectNode buildServiceInforForComplete(JsonNode serviceParams, Map<String, Object> autoFill,
+                                                    int serviceType) {
+        List<String> uiKeys = COMPLETE_SERVICE_INFOR_KEYS.get(serviceType);
+        if (uiKeys == null) {
+            // Fallback: use normal buildServiceInfor
+            return buildServiceInfor(serviceParams, autoFill, serviceType, false);
+        }
+        ObjectNode si = MAPPER.createObjectNode();
+        ArrayNode kv = MAPPER.createArrayNode();
+
+        // Build existing map case-insensitive lookup
+        Map<String, String> existing = new LinkedHashMap<>();
+        if (serviceParams != null && serviceParams.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> it = serviceParams.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> e = it.next();
+                existing.put(e.getKey(), e.getValue().isNull() ? "" : e.getValue().asText(""));
+            }
+        }
+
+        for (String uiKey : uiKeys) {
+            // Use GET-detail value AS-IS (do not autofill — UI doesn't).
+            String v = findValueCaseInsensitive(existing, uiKey);
+            ObjectNode row = MAPPER.createObjectNode();
+            row.put("key", uiKey);
+            row.put("value", v != null ? v : "");
+            kv.add(row);
+        }
+        si.set("dataKeyValue", kv);
+        return si;
+    }
+
+    private String findValueCaseInsensitive(Map<String, String> map, String key) {
+        if (map == null || key == null) return null;
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(key)) return e.getValue();
+        }
+        return null;
+    }
+
+    private ObjectNode buildServiceInfor(JsonNode serviceParams, Map<String, Object> autoFill,
+                                         int serviceType, boolean pascalCase) {
         ObjectNode si = MAPPER.createObjectNode();
         ArrayNode kv = MAPPER.createArrayNode();
 
@@ -476,7 +660,7 @@ public class CompleteDeploySdGenerator implements Generator {
                 if (fill != null) v = String.valueOf(fill);
             }
             ObjectNode row = MAPPER.createObjectNode();
-            row.put("key", k);
+            row.put("key", pascalCase ? toPascalCase(k) : k);
             row.put("value", v != null ? v : "");
             kv.add(row);
         }
@@ -490,6 +674,96 @@ public class CompleteDeploySdGenerator implements Generator {
             if (e.getKey().equalsIgnoreCase(key)) return e.getValue();
         }
         return null;
+    }
+
+    /** Minimal packages shape cho POST /complete (confirmed từ UI 2026-12-06 OnCallCX + HI GIO).
+     *  Chỉ giữ id + address info + payment fields. Loại bỏ packageName, serviceDetails, quantity…
+     *  UI của Hoàn thành chỉ cần đủ để backend xác định package → ghi workflow step history. */
+    private ArrayNode buildMinimalPackages(JsonNode packageList) {
+        ArrayNode out = MAPPER.createArrayNode();
+        if (packageList == null || !packageList.isArray()) return out;
+        for (JsonNode pk : packageList) {
+            ObjectNode p = MAPPER.createObjectNode();
+            p.put("id", pk.path("id").asLong(0));
+            p.put("addressFull", pk.path("addressFull").asText(""));
+            // Province/District/Ward IDs — uppercase trong GET detail
+            long provinceId = pk.has("provinceId") ? pk.path("provinceId").asLong(0) : pk.path("provinceID").asLong(0);
+            long districtId = pk.has("districtId") ? pk.path("districtId").asLong(0) : pk.path("districtID").asLong(0);
+            long wardId = pk.has("wardId") ? pk.path("wardId").asLong(0) : pk.path("wardID").asLong(0);
+            p.put("provinceId", provinceId);
+            p.put("districtId", districtId);
+            p.put("wardId", wardId);
+            p.put("address", pk.path("address").asText(""));
+            p.put("provinceName", "");
+            p.put("districtName", "");
+            p.put("wardName", "");
+            p.put("subscriptionId", pk.path("subscriptionId").asText(""));
+            p.put("orderId", pk.path("orderId").asText(""));
+            p.put("paymentType", pk.path("paymentType").asInt(0));
+            long upUsd = pk.has("unitPriceUsd") ? pk.path("unitPriceUsd").asLong(0) : pk.path("unitPriceUSD").asLong(0);
+            long tcUsd = pk.has("totalCostUsd") ? pk.path("totalCostUsd").asLong(0) : pk.path("totalCostUSD").asLong(0);
+            p.put("unitPriceUsd", upUsd);
+            p.put("totalCostUsd", tcUsd);
+            double er = pk.path("exchangeRate").asDouble(0);
+            if (er == 0) p.put("exchangeRate", 0); else p.put("exchangeRate", er);
+            out.add(p);
+        }
+        return out;
+    }
+
+    /** Minimal productServices shape — same minimal fields as packages. */
+    private ArrayNode buildMinimalProductServices(JsonNode list) {
+        ArrayNode out = MAPPER.createArrayNode();
+        if (list == null || !list.isArray()) return out;
+        for (JsonNode ps : list) {
+            ObjectNode p = MAPPER.createObjectNode();
+            p.put("id", ps.path("id").asLong(0));
+            p.put("addressFull", ps.path("addressFull").asText(""));
+            long provinceId = ps.has("provinceId") ? ps.path("provinceId").asLong(0) : ps.path("provinceID").asLong(0);
+            long districtId = ps.has("districtId") ? ps.path("districtId").asLong(0) : ps.path("districtID").asLong(0);
+            long wardId = ps.has("wardId") ? ps.path("wardId").asLong(0) : ps.path("wardID").asLong(0);
+            p.put("provinceId", provinceId);
+            p.put("districtId", districtId);
+            p.put("wardId", wardId);
+            p.put("address", ps.path("address").asText(""));
+            p.put("provinceName", "");
+            p.put("districtName", "");
+            p.put("wardName", "");
+            p.put("subscriptionId", ps.path("subscriptionId").asText(""));
+            p.put("orderId", ps.path("orderId").asText(""));
+            p.put("paymentType", ps.path("paymentType").asInt(0));
+            long upUsd = ps.has("unitPriceUsd") ? ps.path("unitPriceUsd").asLong(0) : ps.path("unitPriceUSD").asLong(0);
+            long tcUsd = ps.has("totalCostUsd") ? ps.path("totalCostUsd").asLong(0) : ps.path("totalCostUSD").asLong(0);
+            p.put("unitPriceUsd", upUsd);
+            p.put("totalCostUsd", tcUsd);
+            double er = ps.path("exchangeRate").asDouble(0);
+            if (er == 0) p.put("exchangeRate", 0); else p.put("exchangeRate", er);
+            out.add(p);
+        }
+        return out;
+    }
+
+    /** Minimal phoneAttaches shape — match UI pattern (just functional fields). */
+    private ArrayNode buildMinimalPhoneAttaches(JsonNode src) {
+        ArrayNode out = MAPPER.createArrayNode();
+        if (src == null || !src.isArray()) return out;
+        for (JsonNode p : src) {
+            ObjectNode e = MAPPER.createObjectNode();
+            e.put("id", p.path("id").asLong(0));
+            e.put("provider", p.path("provider").asInt(0));
+            e.put("phoneNumber", p.path("phoneNumber").asText(""));
+            e.put("contractIvoice", p.path("contractIvoice").asText(""));
+            e.put("ipHost", p.path("ipHost").asText(""));
+            e.put("port", p.path("port").asText(""));
+            e.put("callIOFormat", p.path("callIOFormat").asText(""));
+            e.put("extensionInfor", p.path("extensionInfor").asText(""));
+            e.put("userCRMEmail", p.path("userCRMEmail").asText(""));
+            e.put("userCRMRoleName", p.path("userCRMRoleName").asText(""));
+            e.put("userCRMRole", p.path("userCRMRole").asInt(0));
+            e.put("deployType", p.path("deployType").asInt(0));
+            out.add(e);
+        }
+        return out;
     }
 
     /** packageList → packages[] passthrough từ GET detail (giữ nguyên tất cả keys).
@@ -563,6 +837,14 @@ public class CompleteDeploySdGenerator implements Generator {
             renameField(p, "wardID", "wardId");
             renameField(p, "unitPriceUSD", "unitPriceUsd");
             renameField(p, "totalCostUSD", "totalCostUsd");
+            // SM backend rejects null for Decimal fields (6002 Hosting/Email + others).
+            nullToZero(p, "exchangeRate", "unitPriceUsd", "totalCostUsd", "unitPrice", "intoMoney");
+            // orderId + subscriptionId required cho MỌI service (SM validation) — pad per-ps unique
+            String uniqueSuffix = "-" + p.path("id").asLong(0);
+            if (p.path("subscriptionId").isNull() || p.path("subscriptionId").asText("").isBlank())
+                p.put("subscriptionId", "SUB-TEST" + uniqueSuffix);
+            if (p.path("orderId").isNull() || p.path("orderId").asText("").isBlank())
+                p.put("orderId", "ORD-TEST" + uniqueSuffix);
             out.add(p);
         }
         return out;
@@ -609,6 +891,12 @@ public class CompleteDeploySdGenerator implements Generator {
     private String toJson(Object o) { try { return MAPPER.writeValueAsString(o); } catch (Exception e) { throw new GeneratorException("Serialize lỗi", e); } }
     private void trace(List<String> log, String line) { log.add("[" + LocalDateTime.now().format(TS) + "] " + line); }
 
+    /** Chờ 2.5s giữa 2 step POST để backend commit record trước khi step tiếp theo
+     *  insert (nếu không có, 2 updateDate quá gần nhau → backend dedup silently). */
+    private void sleepBetweenSteps() {
+        try { Thread.sleep(2500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+    }
+
     /** Decode JWT claim "Username" (or similar) để lấy username — không verify signature. */
     private String usernameFromToken(String jwt) {
         try {
@@ -626,6 +914,49 @@ public class CompleteDeploySdGenerator implements Generator {
             String soap = payload.path("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name").asText(null);
             if (soap != null && !soap.isBlank()) return soap;
         } catch (Exception ignored) {}
+        return null;
+    }
+
+    /** Decode JWT claim "DepartmentCode" / "department_code" để lấy mã phòng ban. */
+    private String departmentCodeFromToken(String jwt) {
+        try {
+            String[] parts = jwt.split("\\.");
+            if (parts.length < 2) return null;
+            String pad = parts[1];
+            while (pad.length() % 4 != 0) pad += "=";
+            byte[] decoded = java.util.Base64.getUrlDecoder().decode(pad);
+            JsonNode payload = MAPPER.readTree(new String(decoded, java.nio.charset.StandardCharsets.UTF_8));
+            for (String key : new String[]{"DepartmentCode", "departmentCode", "department_code"}) {
+                String v = payload.path(key).asText(null);
+                if (v != null && !v.isBlank()) return v;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /** Resolve departmentCode → departmentId qua /common/master-datas/department-selections.
+     *  Cache kết quả per JVM để tránh gọi lại. */
+    private Long resolveDepartmentId(HttpClient client, String smToken, String deptCode, List<String> log) {
+        Long cached = DEPARTMENT_ID_CACHE.get(deptCode);
+        if (cached != null) return cached;
+        try {
+            String url = SM_COMMON_BASE + "/master-datas/department-selections";
+            JsonNode r = getJson(client, url, smToken, log);
+            if (r == null) return null;
+            JsonNode items = r.path("data");
+            if (items != null && items.isArray()) {
+                for (JsonNode it : items) {
+                    String code = it.path("code").asText("");
+                    if (deptCode.equalsIgnoreCase(code)) {
+                        long id = it.path("id").asLong(0);
+                        if (id > 0) DEPARTMENT_ID_CACHE.put(deptCode, id);
+                        return id;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            trace(log, "Lookup departmentId cho code=" + deptCode + " lỗi: " + e.getMessage());
+        }
         return null;
     }
 }
