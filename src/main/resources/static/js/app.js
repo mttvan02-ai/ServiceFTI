@@ -2379,11 +2379,15 @@
     }, 'Tải đầu số');
 
     const autoApproveOncall = UI.h('input', { type: 'checkbox', checked: true });
+    const autoCompleteDeployOncall = UI.h('input', { type: 'checkbox', checked: false });
     const bgdApproverOncallInput = UI.h('input', {
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
     const cmApproverOncallInput = UI.h('input', {
       class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width: 160px; display: inline-block;',
+    });
+    const oncallDeployUser = UI.h('input', {
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;',
     });
 
     // Full approve flow CHUNG (BGĐ duyệt → new-CM/DEM execute → old-CM sync BMS v2)
@@ -2551,6 +2555,8 @@
         bgdEmail: toLoginEmail(bgdApproverOncallInput.value.trim()),
         cmEmail: toLoginEmail(cmApproverOncallInput.value.trim()),
         addLine: addLineOncallcx, svcLabel: 'OnCallCX',
+        autoCompleteDeploy: autoCompleteDeployOncall.checked,
+        deployUserEmail: toLoginEmail(oncallDeployUser.value.trim()),
       });
     }
 
@@ -2769,6 +2775,11 @@
         UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
           field('BGĐ duyệt', bgdApproverOncallInput),
           field('CM ghi nhận', cmApproverOncallInput))),
+      UI.h('label', { class: 'd-block', style: 'margin-top: 10px;' },
+        UI.h('div', { class: 'hint', style: 'margin-bottom: 6px;' },
+          autoCompleteDeployOncall, ' Tick triển khai hoàn tất (sau DEM/CM → Phân công + Cấu hình + Gửi nghiệm thu + Hoàn tất phiếu triển khai)'),
+        UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
+          field('Người thực hiện triển khai', oncallDeployUser))),
       statusOncallcx);
     // ── end OnCallCX form ───────────────────────────────────────────────────────
 
