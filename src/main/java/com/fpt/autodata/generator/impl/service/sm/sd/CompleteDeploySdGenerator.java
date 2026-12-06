@@ -476,8 +476,16 @@ public class CompleteDeploySdGenerator implements Generator {
         //  - deploy.updateUser = actor (DuyVM4 đang chạy generator)
         //  - deploy.departmentId = deploy's stored department (từ Phân công)
         // Extra sleep khi có nhiều step trước đó — backend có dedup window dài cho
-        // multi-step services, 2.5s không đủ, cần 10s+.
-        if (stepsRun.size() > 1) {
+        // multi-step services, 2.5s không đủ, cần 10s+. Khi có config/sfa thì 30s.
+        if (stepsRun.size() >= 3) {
+            // Re-GET detail để sync state mới nhất trước /complete
+            try { Thread.sleep(30000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            trace(log, "Re-GET detail để sync state trước /complete");
+            JsonNode refreshResp = getJson(client, detailUrl, smToken, log);
+            if (refreshResp != null && refreshResp.path("success").asBoolean(false)) {
+                data = refreshResp.path("data");
+            }
+        } else if (stepsRun.size() > 1) {
             try { Thread.sleep(10000); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         }
         int completeFinalStatus = completeStatus(serviceType);
