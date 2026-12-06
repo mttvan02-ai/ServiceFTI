@@ -213,8 +213,13 @@ public class InsertSmAzureRegistrationGenerator implements Generator {
             trace(log, "SM SD POST OK");
         } else {
             String smMsg = resp != null ? resp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
-            trace(log, "SM SD NOTOK: " + smMsg);
-            throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
+            if (smMsg != null && (smMsg.contains("đã tồn tại") || smMsg.contains("already exist"))) {
+                trace(log, "SM đã tồn tại refCode — bỏ qua insert, tiếp tục bước BMS: " + smMsg);
+                result = "sm-skip-already-exists: " + smMsg;
+            } else {
+                trace(log, "SM SD NOTOK: " + smMsg);
+                throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
+            }
         }
         return result;
     }

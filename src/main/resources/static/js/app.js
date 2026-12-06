@@ -2396,7 +2396,8 @@
     //   registration.approve-bms (BGĐ) · cskh.cm-execute (new-CM/DEM) · registration.approve-cm (sync).
     async function runSmAutoApprove(opportunityId, opts) {
       const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true,
-              autoCompleteDeploy = false, deployUserEmail = null } = opts;
+              autoCompleteDeploy = false, deployUserEmail = null,
+              targetRegistrationId = 0 } = opts;
 
       // ── Bước 1: BGĐ duyệt ──────────────────────────────────────────────────
       const bgdLine = addLine();
@@ -2416,7 +2417,7 @@
       approveLine.textContent = `⏳ BGĐ duyệt YCHD ${svcLabel} (${opportunityId})…`;
       let regCodes = [];
       try {
-        const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
+        const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId, targetRegistrationId });
         regCodes = resp.result.data.regCodes || [];
         approveLine.textContent = `✓ BGĐ duyệt xong — CMR: ${regCodes.join(', ')}`;
       } catch (err) {
@@ -2550,13 +2551,14 @@
     }
 
     // Wrapper giữ tương thích form OnCallCX (đọc input approver của form oncall).
-    async function runOncallcxAutoApprove(opportunityId) {
+    async function runOncallcxAutoApprove(opportunityId, targetRegistrationId) {
       return runSmAutoApprove(opportunityId, {
         bgdEmail: toLoginEmail(bgdApproverOncallInput.value.trim()),
         cmEmail: toLoginEmail(cmApproverOncallInput.value.trim()),
         addLine: addLineOncallcx, svcLabel: 'OnCallCX',
         autoCompleteDeploy: autoCompleteDeployOncall.checked,
         deployUserEmail: toLoginEmail(oncallDeployUser.value.trim()),
+        targetRegistrationId: targetRegistrationId || 0,
       });
     }
 
@@ -2687,7 +2689,7 @@
           }
           UI.toast('success', `Tạo YCHD ${svcLabel} ✓`);
           if (autoApproveOncall.checked) {
-            await runOncallcxAutoApprove(opportunityId);
+            await runOncallcxAutoApprove(opportunityId, registrationId);
           }
         } catch (err) {
           const l = addLineOncallcx();
@@ -3009,6 +3011,7 @@
               addLine: addLineSd, svcLabel: meta.label,
               autoCompleteDeploy: autoCompleteDeploySd.checked,
               deployUserEmail: toLoginEmail(sdDeployUser.value.trim()),
+              targetRegistrationId: registrationId,
             });
           }
         } catch (err) {

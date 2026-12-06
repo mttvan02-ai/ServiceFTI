@@ -243,10 +243,12 @@ public class CompleteDeploySdGenerator implements Generator {
         String svcDomain   = Params.optString(p, "domain", "qc.local");
         String svcInitType = Params.optString(p, "initType", "1");
         // Service-specific extras
-        String svcTenantId = Params.optString(p, "tenantId", "tenant-qc");
+        // Default HI GIO với Tạo mới flow (InitType=1) → TenantId rỗng, AccountName sẽ sinh sau.
+        // VcdsCluster=HCM01 (valid cluster). S3Region="1" (HCM region code).
+        String svcTenantId = Params.optString(p, "tenantId", "");
         String svcVcdsCluster = Params.optString(p, "vcdsCluster", "HCM01");
         String svcAccountName = Params.optString(p, "accountName", "");
-        String svcS3Region = Params.optString(p, "s3Region", "HCM");
+        String svcS3Region = Params.optString(p, "s3Region", "1");
         String svcUuid = Params.optString(p, "uuid", "");
         String svcAccessLink = Params.optString(p, "accessLink", "portal.office.com");
         String svcPassword = Params.optString(p, "password", "Qc@12345");
@@ -411,24 +413,34 @@ public class CompleteDeploySdGenerator implements Generator {
 
         // ── Step 2: POST /config (Cấu hình) — chỉ cho HI GIO/OncallCX/Tổng đài ──
         if (hasConfigStep(serviceType) && liveStatus < 3) {
-            // Config step target status = 3 (sau config, CONFIG step isFinish=true,
-            // deployStatus=3 → SFA/COMPLETE step kế tiếp current).
+            // UI pattern: 2-phase config → first POST doneConfig=false (auto-config attempt),
+            // backend returns failure → UI shows "Cấu hình thất bại, thực hiện thủ công?" dialog →
+            // user confirms → second POST doneConfig=true confirms manual mode.
+            // Single doneConfig=true shortcut đôi khi khiến backend bỏ qua step COMPLETE
+            // → implement 2-phase để match UI.
             int cfgTargetStatus = 3;
-            ObjectNode cfg = MAPPER.createObjectNode();
-            cfg.put("deployId", deployId);
-            cfg.put("deployCode", deployCode);
-            cfg.put("deployStatus", cfgTargetStatus);
-            cfg.put("serviceGroup", serviceGroup);
-            cfg.put("serviceType", serviceType);
-            cfg.put("departmentId", departmentId);
-            cfg.put("updateUser", userAction);
-            cfg.put("userAction", userAction);
-            if (configNeedsAdminPassword(serviceType)) cfg.put("adminPassword", svcPassword);
-            cfg.put("doneConfig", true);  // Manual mode: skip auto-config attempt, mark done.
-            cfg.put("initializeType", configInitializeType(serviceType));
             String cfgUrl = SM_SD_BASE + "/deploys/" + deployCode + "/config";
-            trace(log, "POST " + cfgUrl + " body=" + toJson(cfg));
-            JsonNode r = postJson(client, cfgUrl, smToken, toJson(cfg), log);
+            // Phase 1: doneConfig=false (auto-config attempt)
+            ObjectNode cfg1 = MAPPER.createObjectNode();
+            cfg1.put("deployId", deployId);
+            cfg1.put("deployCode", deployCode);
+            cfg1.put("deployStatus", cfgTargetStatus);
+            cfg1.put("serviceGroup", serviceGroup);
+            cfg1.put("serviceType", serviceType);
+            cfg1.put("departmentId", departmentId);
+            cfg1.put("updateUser", userAction);
+            cfg1.put("userAction", userAction);
+            if (configNeedsAdminPassword(serviceType)) cfg1.put("adminPassword", svcPassword);
+            cfg1.put("doneConfig", false);
+            cfg1.put("initializeType", configInitializeType(serviceType));
+            trace(log, "POST config phase 1 doneConfig=false");
+            try { postJson(client, cfgUrl, smToken, toJson(cfg1), log); } catch (Exception ignored) {}
+            sleepBetweenSteps();
+            // Phase 2: doneConfig=true (user confirms manual)
+            ObjectNode cfg2 = cfg1.deepCopy();
+            cfg2.put("doneConfig", true);
+            trace(log, "POST config phase 2 doneConfig=true");
+            JsonNode r = postJson(client, cfgUrl, smToken, toJson(cfg2), log);
             if (r == null || !r.path("success").asBoolean(false))
                 throw new GeneratorException("Cấu hình lỗi: " + (r != null ? r.path("error").toString() : "?"));
             stepsRun.add("config");
@@ -499,10 +511,21 @@ public class CompleteDeploySdGenerator implements Generator {
                 userAction, note, serviceGroup, serviceType, departmentId, isInputCompleteDate, effectiveCompleteDate);
         // Override: in /complete body, deploy.userAction is deployUser (not actor).
         completeDeploy.put("userAction", completeUserAction);
-        // Build MINIMAL packages/productServices/phoneAttaches cho /complete body
-        ArrayNode packagesMin = buildMinimalPackages(deployInfo.path("packages").path("packageList"));
-        ArrayNode productServicesMin = buildMinimalProductServices(deployInfo.path("productServices").path("productServiceList"));
-        ArrayNode phoneAttachesMin = buildMinimalPhoneAttaches(deployInfo.path("phoneAttaches"));
+        // Build packages/productServices/phoneAttaches cho /complete body.
+        // Multi-step services (6007/13007/13002): UI gửi packages ZEROED + productServices+materials+phoneAttaches EMPTY.
+        // Dùng real data cho multi-step → backend skip ghi workflow step COMPLETE (confirmed via UI body diff 2026-12-06).
+        ArrayNode packagesMin;
+        ArrayNode productServicesMin;
+        ArrayNode phoneAttachesMin;
+        if (hasConfigStep(serviceType)) {
+            packagesMin = buildZeroPackagesForComplete(deployInfo.path("packages").path("packageList"));
+            productServicesMin = MAPPER.createArrayNode(); // empty
+            phoneAttachesMin = MAPPER.createArrayNode(); // empty
+        } else {
+            packagesMin = buildMinimalPackages(deployInfo.path("packages").path("packageList"));
+            productServicesMin = buildMinimalProductServices(deployInfo.path("productServices").path("productServiceList"));
+            phoneAttachesMin = buildMinimalPhoneAttaches(deployInfo.path("phoneAttaches"));
+        }
         // UI pattern: multi-step (6007/13007/13002) gửi exact-match UI serviceInfor keys
         // bao gồm duplicates (Uuid+UUID, Crm+CRM, OncallCXCluster x2). Observation 2026-12-06:
         // thiếu exact keys → backend skip ghi workflow step history row cho COMPLETE step.
@@ -620,8 +643,13 @@ public class CompleteDeploySdGenerator implements Generator {
         }
 
         for (String uiKey : uiKeys) {
-            // Use GET-detail value AS-IS (do not autofill — UI doesn't).
             String v = findValueCaseInsensitive(existing, uiKey);
+            // Fallback to autoFill when existing value is empty — simulates user input in UI.
+            // Backend checks presence of VcdsCluster/TenantId etc. when marking COMPLETE step finished.
+            if (v == null || v.isBlank()) {
+                Object fill = findIgnoreCase(autoFill, uiKey);
+                if (fill != null) v = String.valueOf(fill);
+            }
             ObjectNode row = MAPPER.createObjectNode();
             row.put("key", uiKey);
             row.put("value", v != null ? v : "");
@@ -687,6 +715,35 @@ public class CompleteDeploySdGenerator implements Generator {
     /** Minimal packages shape cho POST /complete (confirmed từ UI 2026-12-06 OnCallCX + HI GIO).
      *  Chỉ giữ id + address info + payment fields. Loại bỏ packageName, serviceDetails, quantity…
      *  UI của Hoàn thành chỉ cần đủ để backend xác định package → ghi workflow step history. */
+    /** For multi-step services' /complete body, UI sends packages[] with 1 entry all ZEROED
+     *  (id=0, addressFull="", provinceId=0, …). Deviation from this causes backend to skip
+     *  stamping workflowStepTracking.COMPLETE.updateUser. Confirmed via UI body diff 2026-12-06. */
+    private ArrayNode buildZeroPackagesForComplete(JsonNode packageList) {
+        ArrayNode out = MAPPER.createArrayNode();
+        // Always produce at least one zero entry (matches UI even if source empty)
+        int size = (packageList != null && packageList.isArray() && packageList.size() > 0) ? 1 : 1;
+        for (int i = 0; i < size; i++) {
+            ObjectNode p = MAPPER.createObjectNode();
+            p.put("id", 0);
+            p.put("addressFull", "");
+            p.put("provinceId", 0);
+            p.put("districtId", 0);
+            p.put("wardId", 0);
+            p.put("address", "");
+            p.put("provinceName", "");
+            p.put("districtName", "");
+            p.put("wardName", "");
+            p.put("subscriptionId", "");
+            p.put("orderId", "");
+            p.put("paymentType", 0);
+            p.put("unitPriceUsd", 0);
+            p.put("totalCostUsd", 0);
+            p.put("exchangeRate", 0);
+            out.add(p);
+        }
+        return out;
+    }
+
     private ArrayNode buildMinimalPackages(JsonNode packageList) {
         ArrayNode out = MAPPER.createArrayNode();
         if (packageList == null || !packageList.isArray()) return out;
