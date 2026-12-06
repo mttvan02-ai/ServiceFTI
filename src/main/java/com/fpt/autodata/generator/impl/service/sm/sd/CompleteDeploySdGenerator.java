@@ -940,8 +940,12 @@ public class CompleteDeploySdGenerator implements Generator {
         HttpRequest req = HttpRequest.newBuilder().uri(URI.create(url))
                 .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
                 .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "vi")
                 .header("Authorization", "Bearer " + token)
                 .header("Content-Type", "application/json")
+                .header("Origin", "https://ftms-stag.fpt.net")
+                .header("Referer", "https://ftms-stag.fpt.net/")
+                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
         try {
             HttpResponse<String> r = client.send(req, HttpResponse.BodyHandlers.ofString());
