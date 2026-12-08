@@ -653,6 +653,12 @@
   async function getCachedOrFreshSmToken(email) {
     const cached = smTokenCache.get(email);
     if (cached && (Date.now() - cached.fetchedAt) < TOKEN_CACHE_TTL_MS) return { token: cached.token, cached: true };
+    // auth.get-sm-token-api dùng TGT từ CasTgtCache server-side.
+    // TGT được seed bởi auth.get-token-api (BMS login). Nếu server vừa restart
+    // hoặc TGT chưa có, gọi get-token-api trước để seed, rồi mới lấy SM token.
+    try {
+      await getCachedOrFreshToken(email, { forceRefresh: true });
+    } catch (_) { /* bỏ qua lỗi BMS login — thử SM token dù sao */ }
     const resp = await api.generate('auth.get-sm-token-api', { username: email, password: DEFAULT_OTP_PASSWORD });
     const token = resp.result.data.accessToken;
     smTokenCache.set(email, { token, fetchedAt: Date.now() });
@@ -921,6 +927,7 @@
         registrationIdInput.value = d.registrationId;
         refCodeInput.value = d.refCode;
         taxIdInput.value = d.taxId;
+        if (d.customerName) { smBookCustomerName = d.customerName; smCustomerNameInput.value = d.customerName; }
         const svcLabel = (currentServiceMeta()?.label || '').replace(' (SM)', '');
         oppLookupStatus.textContent = `✓ ${svcLabel ? svcLabel + ' · ' : ''}RefCode=${d.refCode}, KH=${d.customerId}, Mã số thuế=${d.taxId}`;
         onIdentityChange();
@@ -1059,6 +1066,213 @@
     const phoneListBody = UI.h('div', { class: 'phone-list-body' },
       UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' }, 'Điền Tài khoản Sale + Mã số thuế KH để tự tìm số.'));
     const phoneStatus = UI.h('span', { class: 'hint' }, '');
+
+    // ── SM v2 phone booking state ────────────────────────────────────────────
+    let smBookCustomerName = '';  // populated from opportunity lookup (d.customerName)
+    let smAvailablePhones = [];   // phones from ivoice.sm-search-phone
+    const smSelectedPhones = new Map(); // phoneNumber → {phoneNumbers, price, typeNumber, isVoiceBrandName}
+    const smBookPhoneListBody = UI.h('div', { class: 'phone-list-body' },
+      UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' }, 'Bấm "Tải số từ SM" để xem số còn trong kho.'));
+    const smBookStatus = UI.h('div', { class: 'autoflow-status' });
+
+    const smSaleIdInput = UI.h('input', { class: 'app-input', type: 'number', value: '1000772803',
+      style: 'max-width: 140px; display: inline-block;' });
+    const smDeptIdInput = UI.h('input', { class: 'app-input', type: 'number', value: '6596',
+      style: 'max-width: 100px; display: inline-block;' });
+    const smDivCodeInput = UI.h('input', { class: 'app-input', type: 'text', value: 'FTIDCSMN',
+      style: 'max-width: 120px; display: inline-block;' });
+    const smCustomerNameInput = UI.h('input', { class: 'app-input', type: 'text',
+      placeholder: 'Tự điền từ Mã cơ hội — hoặc nhập tay',
+      style: 'flex: 1; display: inline-block;' });
+
+    function renderSmBookPhoneList() {
+      smBookPhoneListBody.innerHTML = '';
+      if (smAvailablePhones.length === 0) {
+        smBookPhoneListBody.appendChild(UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
+          'Không có số nào khả dụng.'));
+        return;
+      }
+      smAvailablePhones.forEach((row) => {
+        const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
+        const checked = smSelectedPhones.has(pn);
+        const checkbox = UI.h('input', {
+          type: 'checkbox',
+          checked,
+          onchange: (e) => {
+            if (e.target.checked) {
+              smSelectedPhones.set(pn, {
+                phoneNumbers: [pn],
+                price: row.price || 0,
+                proposedPrice: row.price || 0,
+                typeNumber: row.typeNumber ?? 99,
+                isVoiceBrandName: row.isVoiceBrandName || false,
+              });
+            } else {
+              smSelectedPhones.delete(pn);
+            }
+          },
+        });
+        const priceText = row.price ? `${Number(row.price).toLocaleString('vi-VN')}đ/tháng` : '0đ/tháng';
+        const typeBadge = (row.typeNumberName && row.typeNumberName !== 'Bình thường')
+          ? UI.h('span', { class: 'hint', style: 'color: var(--accent-warn, #e8a95c);' }, row.typeNumberName)
+          : null;
+        smBookPhoneListBody.appendChild(UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 3px 0;' },
+          checkbox,
+          UI.h('span', { class: 'mono' }, pn),
+          UI.h('span', { class: 'hint' }, priceText),
+          ...(typeBadge ? [typeBadge] : [])));
+      });
+    }
+
+    const autoBookPhoneButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding: 6px 16px; font-size: 13px; font-weight: 600; width: auto; background: var(--accent-green, #16a34a);',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        const taxCode = taxIdInput.value.trim();
+        const wardId = wardSelect.value;
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        if (!taxCode)   { UI.toast('error', 'Cần Mã số thuế — điền Mã cơ hội để tự tra'); return; }
+        if (!wardId)    { UI.toast('error', 'Chọn Phường/Xã trước'); return; }
+        const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
+        if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng để đăng ký'); return; }
+
+        autoBookPhoneButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const addLine = (txt, isErr = false) => {
+          const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt);
+          smBookStatus.appendChild(l);
+          return l;
+        };
+        const step = addLine('⏳ Đang tìm số trong kho SM (chưa có YCBS) và tạo đầu số…');
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
+          const resp = await api.generate('ivoice.sm-auto-book-phone', {
+            smToken,
+            taxCode,
+            customerName: customerNameVal,
+            cityId: Number(locationSelect.value) || 8,
+            wardId: String(wardId),
+            wardName,
+            street: locationNumberInput.value.trim() || '1 Nguyễn Trãi',
+            saleEmail,
+            saleId: Number(smSaleIdInput.value) || 1000772803,
+            departmentId: Number(smDeptIdInput.value) || 6596,
+            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
+          });
+          const d = resp.result.data;
+          if (d.success === false) {
+            step.textContent = '✗ Tạo đầu số thất bại: ' + (d.error || 'Không book được số');
+            step.classList.add('is-error');
+            if (d.rejected_samples?.length) {
+              addLine('Debug — raw phone JSON (để tìm field phân biệt):', true);
+              d.rejected_samples.slice(0, 2).forEach((s, i) =>
+                addLine(`  [${i}] ${JSON.stringify(s)}`, true));
+            }
+          } else {
+            step.textContent = `✓ Tạo đầu số thành công! YCBS: ${d.requestCode} (id=${d.requestId})`;
+            addLine(`📱 Số đã đăng ký: ${(d.phoneNumbers || []).join(', ')}`);
+            addLine('→ Kiểm tra SM v2 → Danh sách YCBS để xem trạng thái phê duyệt');
+          }
+        } catch (err) {
+          step.textContent = '✗ Tạo đầu số thất bại: ' + (err.message || err);
+          step.classList.add('is-error');
+        } finally {
+          autoBookPhoneButton.disabled = false;
+        }
+      },
+    }, 'Tạo đầu số');
+
+    const loadSmPhonesButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding: 6px 14px; font-size: 12px; width: auto;',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        loadSmPhonesButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const line = UI.h('div', { class: 'autoflow-line' }, '⏳ Đang tải số từ SM v2…');
+        smBookStatus.appendChild(line);
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const resp = await api.generate('ivoice.sm-search-phone', {
+            smToken, location: locationSelect.value,
+          });
+          smAvailablePhones = resp.result.data.phones || [];
+          smSelectedPhones.clear();
+          renderSmBookPhoneList();
+          line.textContent = `✓ Tìm thấy ${smAvailablePhones.length} số trong kho (tổng: ${resp.result.data.total ?? smAvailablePhones.length})`;
+          if (resp.result.data.rawSample) {
+            const pre = UI.h('pre', { style: 'font-size: 10px; margin: 4px 0; white-space: pre-wrap; color: var(--ink-300);' },
+              'rawSample fields: ' + JSON.stringify(resp.result.data.rawSample, null, 2));
+            smBookStatus.appendChild(pre);
+          }
+        } catch (err) {
+          line.textContent = '✗ Tải số SM thất bại: ' + (err.message || err);
+          line.classList.add('is-error');
+        } finally {
+          loadSmPhonesButton.disabled = false;
+        }
+      },
+    }, 'Tải số từ SM');
+
+    const bookSmPhoneButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding: 6px 14px; font-size: 12px; width: auto; background: var(--accent-blue, #2563eb);',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        const taxCode = taxIdInput.value.trim();
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        if (!taxCode) { UI.toast('error', 'Cần Mã số thuế — điền Mã cơ hội để tự tra'); return; }
+        if (smSelectedPhones.size === 0) { UI.toast('error', 'Chọn ít nhất 1 số điện thoại'); return; }
+        const wardId = wardSelect.value;
+        if (!wardId) { UI.toast('error', 'Chọn Phường/Xã trước'); return; }
+
+        const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
+        if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng để đăng ký'); return; }
+
+        bookSmPhoneButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const addSmLine = (txt) => {
+          const l = UI.h('div', { class: 'autoflow-line' }, txt);
+          smBookStatus.appendChild(l);
+          return l;
+        };
+
+        const items = [...smSelectedPhones.values()];
+        const numbers = items.flatMap(i => i.phoneNumbers).join(', ');
+        const step1 = addSmLine(`⏳ Đang đăng ký ${numbers}…`);
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
+          const cityIdNum = Number(locationSelect.value) || 8;
+          const resp = await api.generate('ivoice.sm-book-phone', {
+            smToken,
+            items: JSON.stringify(items),
+            taxCode,
+            customerName: customerNameVal,
+            cityId: cityIdNum,
+            wardId: String(wardId),
+            wardName,
+            street: locationNumberInput.value.trim() || '1 Nguyễn Trãi',
+            saleEmail,
+            saleId: Number(smSaleIdInput.value) || 1000772803,
+            departmentId: Number(smDeptIdInput.value) || 6596,
+            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
+          });
+          const d = resp.result.data;
+          step1.textContent = `✓ Đăng ký thành công! YCBS: ${d.requestCode} (id=${d.requestId})`;
+          addSmLine(`📱 Số đã đăng ký: ${(d.phoneNumbers || items.flatMap(i => i.phoneNumbers)).join(', ')}`);
+          addSmLine('→ Kiểm tra trên SM v2 → Danh sách YCBS để xem trạng thái');
+        } catch (err) {
+          step1.textContent = '✗ Đăng ký thất bại: ' + (err.message || err);
+          step1.classList.add('is-error');
+        } finally {
+          bookSmPhoneButton.disabled = false;
+        }
+      },
+    }, 'Đăng ký số đã chọn');
 
     async function searchPhones() {
       const saleEmail = currentSaleEmail();
@@ -1418,6 +1632,28 @@
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Số điện thoại'), phoneStatus),
         UI.h('div', { style: 'margin-top: 8px;' }, phoneListBody)),
+      UI.h('div', { class: 'd-block', style: 'border: 1px solid var(--ink-700); border-radius: 8px; padding: 12px; margin-top: 8px;' },
+        UI.h('div', { class: 'field-label', style: 'margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;' },
+          UI.h('span', { class: 'lbl' }, 'Đăng ký số điện thoại (SM v2)'),
+          UI.h('span', { class: 'hint' }, '— tạo YCBS trực tiếp trên SM portal')),
+        UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap: wrap; margin-bottom: 10px;' },
+          UI.h('span', { class: 'hint' }, 'Tên KH:'),
+          smCustomerNameInput),
+        UI.h('div', { style: 'margin-bottom: 8px;' },
+          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap: wrap; margin-bottom: 6px;' },
+            loadSmPhonesButton,
+            bookSmPhoneButton,
+            UI.h('span', { class: 'hint' }, '— hoặc:'),
+            autoBookPhoneButton),
+          UI.h('div', { style: 'margin-top: 6px;' }, smBookPhoneListBody)),
+        UI.h('details', { style: 'font-size: 12px;' },
+          UI.h('summary', { style: 'color: var(--ink-300); cursor: pointer; user-select: none;' }, 'Tham số SM (Sale ID / Dept / Division) — click để mở'),
+          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'margin-top: 6px; flex-wrap: wrap;' },
+            UI.h('span', { class: 'hint' }, 'Sale ID:'), smSaleIdInput,
+            UI.h('span', { class: 'hint' }, 'Dept ID:'), smDeptIdInput,
+            UI.h('span', { class: 'hint' }, 'Division:'), smDivCodeInput,
+            UI.h('span', { class: 'hint' }, '— override khi Sale không phải ThiTLH'))),
+        smBookStatus),
       field('ListMember (JSON)', listMemberJsonInput, 'RefibbmembersId chưa rõ nguồn lấy — sửa tay theo Sale thật'),
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Liên hệ thu cước')),

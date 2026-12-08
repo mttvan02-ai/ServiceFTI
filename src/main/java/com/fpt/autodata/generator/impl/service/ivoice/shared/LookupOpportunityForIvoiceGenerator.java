@@ -142,6 +142,22 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
         // "Tài khoản Sale" khỏi nhập tay, thay vì chỉ dùng account xác thực.
         String saleName = opp.path("approval").path("saleName").asText(null);
 
+        // customerName từ customer object — dùng cho SM v2 booking (ivoice.sm-book-phone)
+        // Thử nhiều field vì BMS customer API trả tên ở field khác nhau tùy loại KH
+        String customerName = firstNonBlank(
+                cust.path("name").asText(null),
+                cust.path("companyName").asText(null),
+                cust.path("fullName").asText(null),
+                cust.path("customerName").asText(null),
+                cust.path("organizationName").asText(null),
+                opp.path("customerName").asText(null)   // fallback: opportunity denormalises name
+        );
+        trace(log, "customerName resolved: " + customerName + " (cust.name=" + cust.path("name").asText("∅")
+                + ", cust.companyName=" + cust.path("companyName").asText("∅")
+                + ", cust.fullName=" + cust.path("fullName").asText("∅")
+                + ", cust.customerName=" + cust.path("customerName").asText("∅")
+                + ")");
+
         return GenerationResult.builder(type())
                 .put("opportunityCode", opportunityCode)
                 .put("customerId", customerId)
@@ -149,6 +165,7 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
                 .put("refCode", refCode)
                 .put("taxId", taxId)
                 .put("saleName", saleName)
+                .put("customerName", customerName)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
                 .build();
@@ -182,6 +199,13 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
         } catch (Exception e) {
             throw new GeneratorException("Không parse được response JSON từ " + url, e);
         }
+    }
+
+    private static String firstNonBlank(String... candidates) {
+        for (String s : candidates) {
+            if (s != null && !s.isBlank()) return s;
+        }
+        return null;
     }
 
     private void trace(List<String> log, String line) {

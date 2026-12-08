@@ -145,7 +145,9 @@ public class StageNoteGenerator implements Generator {
                 .uri(URI.create(url))
                 .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .header("Accept", "application/json, text/plain, */*")
-                .header("Authorization", "Bearer " + bearerToken);
+                .header("Authorization", "Bearer " + bearerToken)
+                .header("Origin", "https://ftms-stag.fpt.net")
+                .header("Referer", "https://ftms-stag.fpt.net/bmsv2/");
         if (body != null) {
             builder.header("Content-Type", "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofString(body));
