@@ -199,10 +199,12 @@ public class OpportunityApiGenerator implements Generator {
                     .uri(URI.create(validateUrl))
                     .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                     .header("Accept", "application/json, text/plain, */*")
+                    .header("Accept-Language", "vi")
                     .header("Authorization", "Bearer " + bearerToken)
                     .header("Content-Type", "application/json")
                     .header("Origin", bmsOrigin)
                     .header("Referer", bmsOrigin + "/bmsv2/opportunity/create")
+                    .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
             HttpResponse<String> validateResp = client.send(validateReq, HttpResponse.BodyHandlers.ofString());
@@ -222,10 +224,12 @@ public class OpportunityApiGenerator implements Generator {
                 .uri(URI.create(url))
                 .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "vi")
                 .header("Authorization", "Bearer " + bearerToken)
                 .header("Content-Type", "application/json")
                 .header("Origin", bmsOrigin)
                 .header("Referer", bmsOrigin + "/bmsv2/opportunity/create")
+                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                 .header("X-Requested-With", "XMLHttpRequest");
         if (flowToken != null) {
             reqBuilder.header("X-Flow-Token", flowToken);

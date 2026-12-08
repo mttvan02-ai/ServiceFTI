@@ -150,8 +150,14 @@ public class StageAdvanceGenerator implements Generator {
                     .build();
         }
 
+        // Stage cuối ("Kết thúc") không thể chuyển bằng /stages/{id}/change
+        // (BMS trả STAGE_FINISH_NOT_ALLOWED) — phải dùng API "Kết thúc cơ hội" riêng.
+        int lastAdvanceable = items.size() - 1;
+        JsonNode lastStage = items.get(items.size() - 1);
+        String lastStageName = lastStage.path("stageName").asText("Kết thúc");
+
         List<Map<String, Object>> advanced = new ArrayList<>();
-        for (int i = currentIndex + 1; i < items.size(); i++) {
+        for (int i = currentIndex + 1; i < lastAdvanceable; i++) {
             JsonNode target = items.get(i);
             long targetId = target.path("id").asLong();
             String stageName = target.path("stageName").asText(null);
@@ -181,6 +187,7 @@ public class StageAdvanceGenerator implements Generator {
                 .put("opportunityId", opportunityId)
                 .put("stagesAdvanced", advanced.size())
                 .put("stages", advanced)
+                .put("skippedLastStage", lastStageName + " — dùng chức năng 'Kết thúc cơ hội' trên BMS để chuyển giai đoạn này")
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
                 .build();
