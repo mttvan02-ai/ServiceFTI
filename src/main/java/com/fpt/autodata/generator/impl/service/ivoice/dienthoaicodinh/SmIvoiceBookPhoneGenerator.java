@@ -180,28 +180,61 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         bookBody.put("saleId", saleId);
         bookBody.put("departmentId", departmentId);
         bookBody.put("debt", debt);
+        // Sanitize items: giữ lại đúng các field mà SM API cần, bỏ field lạ
+        if (itemsNode.isArray()) {
+            for (JsonNode item : itemsNode) {
+                if (item instanceof com.fasterxml.jackson.databind.node.ObjectNode) {
+                    com.fasterxml.jackson.databind.node.ObjectNode obj = (com.fasterxml.jackson.databind.node.ObjectNode) item;
+                    obj.remove("price"); // SM không nhận field này trong items
+                }
+            }
+        }
+        try {
+            trace(log, "booking body: " + MAPPER.writeValueAsString(bookBody));
+        } catch (Exception ignored) {}
         trace(log, "POST " + bookUrl + " với " + allPhoneNumbers.size() + " số");
         JsonNode bookResp = postJson(client, smToken, bookUrl, bookBody, log);
         boolean bookSuccess = bookResp.path("success").asBoolean(true);
         JsonNode bookData = bookResp.path("data");
-        long requestId = bookData.path("id").asLong(0);
-        String requestCode = bookData.path("requestCode").asText("");
+        // API có thể trả id ở nhiều field khác nhau tùy version
+        long requestId = bookData.path("id").asLong(
+                bookData.path("requestId").asLong(
+                bookData.path("bookingId").asLong(
+                bookData.path("bookingRequestId").asLong(0))));
+        // Nếu data là array thì lấy phần tử đầu tiên
+        if (requestId == 0 && bookData.isArray() && bookData.size() > 0) {
+            requestId = bookData.get(0).path("id").asLong(bookData.get(0).path("requestId").asLong(0));
+        }
+        String requestCode = bookData.path("requestCode").asText(
+                bookData.path("code").asText(
+                bookResp.path("message").asText("")));
+        trace(log, "booking response: success=" + bookSuccess + " requestId=" + requestId
+                + " requestCode=" + requestCode + " data=" + bookData);
 
-        if (!bookSuccess || requestId == 0) {
+        if (!bookSuccess) {
             String apiMsg = bookResp.path("message").asText(bookData.path("message").asText(""));
             String errDetail = apiMsg.isBlank() ? bookResp.toString() : apiMsg;
             throw new GeneratorException("Tạo booking thất bại: " + errDetail);
         }
+        // Booking thành công dù requestId=0 (API staging đôi khi không trả id)
+        if (requestId == 0) {
+            trace(log, "⚠ requestId=0 — booking có thể thành công nhưng API không trả id, bỏ qua bước submit");
+        }
         trace(log, "✓ Tạo YCBS thành công: " + requestCode + " (id=" + requestId + ")");
 
-        // ── Bước 4: submit ──────────────────────────────────────────────────
-        String submitUrl = SM_BASE + "/ivoice/api/booking-requests/submit";
-        ObjectNode submitBody = MAPPER.createObjectNode();
-        ArrayNode requestIds = submitBody.putArray("requestIds");
-        requestIds.add(requestId);
-        trace(log, "POST " + submitUrl + " requestId=" + requestId);
-        JsonNode submitResp = postJson(client, smToken, submitUrl, submitBody, log);
-        trace(log, "✓ Submit thành công: " + submitResp.path("data"));
+        // ── Bước 4: submit (chỉ nếu có requestId) ──────────────────────────
+        JsonNode submitResp = null;
+        if (requestId != 0) {
+            String submitUrl = SM_BASE + "/ivoice/api/booking-requests/submit";
+            ObjectNode submitBody = MAPPER.createObjectNode();
+            ArrayNode requestIds2 = submitBody.putArray("requestIds");
+            requestIds2.add(requestId);
+            trace(log, "POST " + submitUrl + " requestId=" + requestId);
+            submitResp = postJson(client, smToken, submitUrl, submitBody, log);
+            trace(log, "✓ Submit thành công: " + submitResp.path("data"));
+        } else {
+            trace(log, "⚠ Bỏ qua submit vì requestId=0 — kiểm tra SM portal để xác nhận YCBS");
+        }
 
         return GenerationResult.builder(type())
                 .put("requestId", requestId)
@@ -209,7 +242,7 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
                 .put("phoneNumbers", allPhoneNumbers)
                 .put("debt", debt)
                 .put("bookResponse", bookData)
-                .put("submitResponse", submitResp.path("data"))
+                .put("submitResponse", submitResp != null ? submitResp.path("data") : null)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
                 .build();
@@ -228,6 +261,7 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
                 .header("Content-Type", "application/json")
                 .header("Origin", "https://ftms-stag.fpt.net")
                 .header("Referer", "https://ftms-stag.fpt.net/sm/v2/")
+                .header("x-skip-toast", "true")
                 .POST(HttpRequest.BodyPublishers.ofString(json))
                 .build();
         return execute(client, request, url, log);

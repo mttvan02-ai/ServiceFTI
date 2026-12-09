@@ -1838,6 +1838,16 @@
         UI.h('span', { class: 'lbl' }, labelText),
         hint ? UI.h('span', { class: 'hint' }, hint) : null),
       input);
+    // Collapsible section — ẩn mặc định, click header để mở (giống IDC/SM)
+    const foldable = (title, ...kids) => {
+      const body = UI.h('div', { style: 'display:none; padding-top: 8px;' }, ...kids);
+      const arrow = UI.h('span', {}, '▸');
+      const head = UI.h('div', {
+        style: 'cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;padding:8px 0 4px;font-size:11px;color:var(--ink-400,#888);letter-spacing:.05em;font-weight:600;text-transform:uppercase;border-top:1px solid var(--ink-700);margin-top:8px;',
+      }, arrow, title);
+      head.addEventListener('click', () => { const o = body.style.display === 'none'; body.style.display = o ? '' : 'none'; arrow.textContent = o ? '▾' : '▸'; });
+      return UI.h('div', null, head, body);
+    };
 
     // serviceGroup/serviceType/typeDocContract + their display labels are
     // the real values captured in the InsertRegistration payload for
@@ -1979,9 +1989,9 @@
       typeSelect.innerHTML = '';
       typeSelect.appendChild(UI.h('option', { value: '', disabled: true }, '— nhập Mã cơ hội để tải dịch vụ —'));
       typeSelect.value = '';
-    } else if (pageKind === 'sm') {
+    } else if (pageKind === 'sm' || pageKind === 'ivoice') {
       typeSelect.innerHTML = '';
-      typeSelect.appendChild(UI.h('option', { value: '', disabled: true }, '— nhập Mã cơ hội để tải dịch vụ SM —'));
+      typeSelect.appendChild(UI.h('option', { value: '', disabled: true }, '— nhập Mã cơ hội để tải dịch vụ —'));
       typeSelect.value = '';
     } else if (VISIBLE_SERVICE_TYPES.length) typeSelect.value = VISIBLE_SERVICE_TYPES[0].value;
     // Disabled (user request 2026-09-07): purely auto-derived from Mã cơ
@@ -1997,15 +2007,16 @@
     const registrationIdInput = UI.h('input', { type: 'hidden' });
     const oppLookupStatus = UI.h('span', { class: 'hint opp-lookup-status' }, pageKind === 'll'
       ? 'tự động lấy khi rời khỏi ô Mã cơ hội — tự điền Tài khoản Sale + lọc Loại dịch vụ theo cơ hội'
-      : pageKind === 'sm'
-        ? 'tự động lấy khi rời khỏi ô Mã cơ hội — chỉ hiện dịch vụ SM chưa có YCHD/PL'
+      : (pageKind === 'sm' || pageKind === 'ivoice')
+        ? 'tự động lấy khi rời khỏi ô Mã cơ hội — chỉ hiện dịch vụ chưa có YCHD/PL'
         : 'tự động lấy khi rời khỏi ô Mã cơ hội (cần điền Tài khoản Sale trước)');
 
     // ── LL: dịch vụ thực có của cơ hội (từ lookup.services[]) ──────────────
-    // SM: map serviceType → {registrationId, serviceGroup} từ lookup.services[]
+    // SM/Ivoice: map serviceType → {registrationId, serviceGroup} từ lookup.services[]
     // Dùng để update registrationId/refCode khi user đổi dịch vụ trong dropdown.
     const SM_GROUPS = new Set(['2000', '6000', '9000', '10000', '13000']);
-    const smSvcMap = new Map(); // serviceType(string) → {registrationId, serviceGroup}
+    const IVOICE_GROUP = '1'; // Đầu số thoại: Điện thoại cố định(1), 1800(2), 1900(3), CSKH(8)
+    const smSvcMap = new Map(); // serviceType(string) → {registrationId, serviceGroup} — dùng cho cả SM + ivoice
 
     // value dropdown → registrationId của dịch vụ đó (mỗi dịch vụ 1 RefCode).
     const llOppRegIds = new Map();
@@ -3904,9 +3915,11 @@
     // khác nhau → đổi dịch vụ phải lookup lại, nếu không sẽ giữ reg của dịch vụ cũ
     // và tạo YCHD nhầm chỗ).
     async function runOpportunityLookup() {
-      // LL (user chốt 2026-11-30): luôn tra cứu bằng account cố định chuyennt5
+      // LL/iVoice/SM (chốt 2026-12-09): luôn tra cứu bằng account cố định chuyennt5
       // (= autodata.defaults.reviewer-username) — sale thật + dịch vụ lấy từ cơ hội.
-      const saleEmail = pageKind === 'll' ? toLoginEmail(LL_LOOKUP_USER) : currentSaleEmail();
+      // Tránh CAS 401 rate-limit khi dùng Sale account cá nhân (vd thitlh@fpt.com).
+      const saleEmail = (pageKind === 'll' || pageKind === 'ivoice' || pageKind === 'sm')
+        ? toLoginEmail(LL_LOOKUP_USER) : currentSaleEmail();
       const opportunityCode = opportunityCodeInput.value.trim();
       if (!opportunityCode) return;
       if (!saleEmail) {
@@ -3925,7 +3938,7 @@
         // chưa chắc có registration cho từng dịch vụ khảo sát nên bỏ qua yêu cầu này.
         const svcType = currentServiceMeta()?.serviceType;
         return api.generate('ivoice.lookup-opportunity',
-          (pageKind === 'll' || pageKind === 'sm')
+          (pageKind === 'll' || pageKind === 'sm' || pageKind === 'ivoice')
             ? { bearerToken: token, opportunityCode, requireRegistration: false }
             : { bearerToken: token, opportunityCode, ...(svcType ? { serviceType: svcType } : {}) });
       };
@@ -4008,8 +4021,54 @@
           oppLookupStatus.classList.toggle('is-error', smSvcs.length === 0);
         }
 
+        if (pageKind === 'ivoice') {
+          // Populate dropdown dịch vụ Ivoice (serviceGroup=1) từ services[] của cơ hội
+          const { token: ivLookupToken } = await getCachedOrFreshToken(saleEmail);
+          const enc = encodeURIComponent(opportunityCode);
+          const oppFull = await api.proxy(`opportunities/${enc}`, ivLookupToken).catch(() => null);
+          const created = new Set();
+          ((oppFull?.data || oppFull)?.services || []).forEach((x) => {
+            if (x.bgdApprovalStatus != null || x.cmApprovalStatus != null || x.regCode || x.contractNo) {
+              created.add(String(x.serviceType));
+            }
+          });
+          smSvcMap.clear();
+          const allIvSvcs = (d.services || []).filter((x) => String(x.serviceGroup) === IVOICE_GROUP);
+          const ivSvcs = allIvSvcs.filter((x) => !created.has(String(x.serviceType)));
+          typeSelect.innerHTML = '';
+          if (ivSvcs.length === 0) {
+            typeSelect.appendChild(UI.h('option', { value: '', disabled: true },
+              allIvSvcs.length > 0 ? '— tất cả dịch vụ đã có YCHD/PL —' : '— cơ hội không có dịch vụ Đầu số thoại —'));
+          } else {
+            ivSvcs.forEach((x) => {
+              smSvcMap.set(String(x.serviceType), { registrationId: x.registrationId, serviceGroup: x.serviceGroup });
+              const matched = SERVICE_TYPES.find((t) => String(t.serviceType) === String(x.serviceType));
+              const v = matched ? matched.value : 's-' + x.serviceType;
+              const lbl = matched ? matched.label : (x.serviceTypeName || 'Dịch vụ ' + x.serviceType);
+              typeSelect.appendChild(UI.h('option', { value: v, disabled: !matched || !x.registrationId }, lbl));
+            });
+            const firstEnabled = [...typeSelect.options].find((o) => !o.disabled);
+            if (firstEnabled) { typeSelect.value = firstEnabled.value; renderBodyForType(); }
+          }
+          const selMeta = currentServiceMeta();
+          if (selMeta) {
+            const svcReg = smSvcMap.get(String(selMeta.serviceType));
+            if (svcReg?.registrationId) {
+              registrationIdInput.value = svcReg.registrationId;
+              refCodeInput.value = opportunityCode + '_' + svcReg.registrationId;
+            }
+          }
+          const saleId = d.saleEmail || d.saleName;
+          if (saleId) saleInput.value = String(saleId).split('@')[0].toLowerCase();
+          const createdCount = allIvSvcs.length - ivSvcs.length;
+          oppLookupStatus.textContent = `✓ KH=${d.customerId} · MST=${d.taxId} · Sale=${saleInput.value}`
+            + ` · ${ivSvcs.length} dịch vụ chưa có YCHD`
+            + (createdCount > 0 ? ` (${createdCount} đã có YCHD/PL)` : '');
+          oppLookupStatus.classList.toggle('is-error', ivSvcs.length === 0);
+        }
+
         const svcLabel = (currentServiceMeta()?.label || '').replace(' (SM)', '');
-        if (pageKind !== 'sm' && pageKind !== 'll')
+        if (pageKind !== 'sm' && pageKind !== 'll' && pageKind !== 'ivoice')
           oppLookupStatus.textContent = `✓ ${svcLabel ? svcLabel + ' · ' : ''}RefCode=${d.refCode}, KH=${d.customerId}, Mã số thuế=${d.taxId}`;
         if (pageKind === 'll') {
           const saleId = d.saleEmail || d.saleName;
@@ -4052,10 +4111,13 @@
     }
     opportunityCodeInput.addEventListener('change', runOpportunityLookup);
     saleInput.addEventListener('change', onIdentityChange);
-    typeSelect.addEventListener('change', onIdentityChange);
-    if (pageKind === 'sm') {
-      // SM: khi đổi dịch vụ → cập nhật registrationId/refCode từ smSvcMap
+    // Ivoice/SM: direct listener để renderBodyForType luôn chạy với đúng
+    // value user đã chọn — phải đăng ký TRƯỚC onIdentityChange để ưu tiên.
+    if (pageKind === 'sm' || pageKind === 'ivoice') {
       typeSelect.addEventListener('change', () => {
+        renderBodyForType();
+        refreshListMemberDefault();
+        // Cập nhật registrationId/refCode từ smSvcMap cho dịch vụ đang chọn
         const meta = currentServiceMeta();
         if (!meta || !smSvcMap.size) return;
         const svcReg = smSvcMap.get(String(meta.serviceType));
@@ -4065,18 +4127,16 @@
         }
       });
     }
+    typeSelect.addEventListener('change', onIdentityChange);
     if (pageKind === 'll') {
       // LL: các dịch vụ khảo sát đã được nạp hết 1 lần từ runOpportunityLookup;
       // đổi dropdown chỉ chuyển biểu mẫu + xoá danh sách địa chỉ khảo sát của
       // dịch vụ cũ (rule băng thông khác) — không cần lookup lại opportunity.
       typeSelect.addEventListener('change', prefillLlSurveyForm);
       typeSelect.addEventListener('change', () => { llRows.length = 0; llRenderRows(); });
-    } else if (pageKind !== 'sm') {
-      // IVOICE: cơ hội nhiều dịch vụ, mỗi dịch vụ 1 registration khác nhau
-      // → đổi dịch vụ phải lookup lại.
-      // SM: KHÔNG lookup lại khi đổi dịch vụ — smSvcMap đã có đủ registrationId
-      // cho mọi dịch vụ từ lần load đầu tiên; lookup lại sẽ reset dropdown về
-      // firstEnabled (OnCallCX) và cản user chọn dịch vụ khác.
+    } else if (pageKind !== 'sm' && pageKind !== 'ivoice') {
+      // Ivoice và SM đều dùng smSvcMap (nạp 1 lần từ lookup) để lấy registrationId
+      // → KHÔNG lookup lại khi đổi dịch vụ (sẽ reset dropdown về firstEnabled).
       typeSelect.addEventListener('change', runOpportunityLookup);
     }
 
@@ -4200,12 +4260,69 @@
     const phoneStatus = UI.h('span', { class: 'hint' }, '');
 
     // ── SM v2 phone booking state ────────────────────────────────────────────
-    let smBookCustomerName = '';  // populated from opportunity lookup (d.customerName)
-    let smAvailablePhones = [];   // phones from ivoice.sm-search-phone
+    let smBookCustomerName = '';
+    let smAvailablePhones = [];
+    let smBookPage = 1;
+    let smBookTotalPages = 1;
+    let smBookTotal = 0;
+    let smBookPageSize = 25;
+    const SM_PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
     const smSelectedPhones = new Map(); // phoneNumber → {phoneNumbers, price, typeNumber, isVoiceBrandName}
-    const smBookPhoneListBody = UI.h('div', { class: 'phone-list-body' },
-      UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' }, 'Bấm "Tải số từ SM" để xem số còn trong kho.'));
+
+    // ── Approved phones (after booking approved) ────────────────────────────
+    let smApprovedPhones = []; // approved phone strings from booking
+    const smApprovedPhoneListBody = UI.h('div', { style: 'display:none' });
+    const smApprovedStatus = UI.h('div', { class: 'autoflow-status' });
+
     const smBookStatus = UI.h('div', { class: 'autoflow-status' });
+    const smBookPhoneListBody = UI.h('div', {});
+    let smBookPrefixDebounce = null;
+    const smBookPrefixInput = UI.h('input', { class: 'app-input', type: 'text', placeholder: 'Nhập số hoặc đầu số (028...)',
+      style: 'max-width:160px;display:inline-block;' });
+    smBookPrefixInput.addEventListener('input', () => {
+      clearTimeout(smBookPrefixDebounce);
+      smBookPrefixDebounce = setTimeout(() => { smBookPage = 1; loadSmPhones(); }, 500);
+    });
+    smBookPrefixInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { clearTimeout(smBookPrefixDebounce); smBookPage = 1; loadSmPhones(); }
+    });
+    // Pagination bar — render lại mỗi khi tải trang
+    const smBookPaginationBar = UI.h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;' });
+    function renderSmPagination() {
+      smBookPaginationBar.innerHTML = '';
+      if (smBookTotalPages <= 0) return;
+      const btnStyle = (active) => `cursor:pointer;padding:2px 8px;border-radius:4px;border:1px solid ${active?'var(--accent-green,#4ade80)':'#4b5563'};background:${active?'transparent':'#374151'};color:${active?'var(--accent-green,#4ade80)':'#e5e7eb'};font-weight:${active?'700':'400'};font-size:12px;`;
+      const btn = (label, page, active=false, disabled=false) => {
+        const el = UI.h('button', { type:'button', style: btnStyle(active), disabled }, label);
+        if (!disabled) el.addEventListener('click', () => { smBookPage = page; loadSmPhones(); });
+        return el;
+      };
+      // Range text
+      const from = (smBookPage - 1) * smBookPageSize + 1;
+      const to   = Math.min(smBookPage * smBookPageSize, smBookTotal);
+      smBookPaginationBar.appendChild(UI.h('span', { class:'hint', style:'white-space:nowrap;' },
+        `${from.toLocaleString('vi-VN')}–${to.toLocaleString('vi-VN')} trong ${smBookTotal.toLocaleString('vi-VN')}`));
+      // Prev
+      smBookPaginationBar.appendChild(btn('‹', smBookPage - 1, false, smBookPage <= 1));
+      // Page numbers with ellipsis
+      const pages = [];
+      pages.push(1);
+      if (smBookPage > 3) pages.push('...');
+      for (let p = Math.max(2, smBookPage - 1); p <= Math.min(smBookTotalPages - 1, smBookPage + 1); p++) pages.push(p);
+      if (smBookPage < smBookTotalPages - 2) pages.push('...');
+      if (smBookTotalPages > 1) pages.push(smBookTotalPages);
+      pages.forEach(p => {
+        if (p === '...') smBookPaginationBar.appendChild(UI.h('span', { class:'hint' }, '···'));
+        else smBookPaginationBar.appendChild(btn(String(p), p, p === smBookPage));
+      });
+      // Next
+      smBookPaginationBar.appendChild(btn('›', smBookPage + 1, false, smBookPage >= smBookTotalPages));
+      // Page size selector
+      const szSel = UI.h('select', { style:'background:#374151;color:#e5e7eb;border:1px solid #4b5563;border-radius:4px;padding:2px 6px;font-size:12px;cursor:pointer;' },
+        ...SM_PAGE_SIZE_OPTIONS.map(s => { const o = UI.h('option', { value: String(s) }, `${s} / trang`); if (s === smBookPageSize) o.selected = true; return o; }));
+      szSel.addEventListener('change', () => { smBookPageSize = Number(szSel.value); smBookPage = 1; loadSmPhones(); });
+      smBookPaginationBar.appendChild(szSel);
+    }
 
     const smSaleIdInput = UI.h('input', { class: 'app-input', type: 'number', value: '1000772803',
       style: 'max-width: 140px; display: inline-block;' });
@@ -4214,189 +4331,207 @@
     const smDivCodeInput = UI.h('input', { class: 'app-input', type: 'text', value: 'FTIDCSMN',
       style: 'max-width: 120px; display: inline-block;' });
     const smCustomerNameInput = UI.h('input', { class: 'app-input', type: 'text',
-      placeholder: 'Tự điền từ Mã cơ hội — hoặc nhập tay',
-      style: 'flex: 1; display: inline-block;' });
+      placeholder: 'Tự điền từ Mã cơ hội — hoặc nhập tay', style: 'flex:1;display:inline-block;' });
 
     function renderSmBookPhoneList() {
       smBookPhoneListBody.innerHTML = '';
       if (smAvailablePhones.length === 0) {
-        smBookPhoneListBody.appendChild(UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
-          'Không có số nào khả dụng.'));
+        smBookPhoneListBody.appendChild(UI.h('p', { class: 'autoflow-line', style: 'color:var(--ink-300);margin:4px 0;' },
+          'Chưa có số — bấm "Tải số" để lấy danh sách.'));
         return;
       }
+      const allChecked = smAvailablePhones.every(r => smSelectedPhones.has(r.phoneNumber || r.phoneNumbers?.[0]));
+      const allCb = UI.h('input', { type: 'checkbox', checked: allChecked, style: 'margin-right:4px;',
+        onchange: (e) => {
+          smAvailablePhones.forEach((row) => {
+            const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
+            if (e.target.checked) smSelectedPhones.set(pn, toBookItem(row));
+            else smSelectedPhones.delete(pn);
+          });
+          renderSmBookPhoneList();
+        }
+      });
+      smBookPhoneListBody.appendChild(UI.h('label', { style: 'display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid var(--ink-700);margin-bottom:4px;cursor:pointer;' },
+        allCb, UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả trang này (${smAvailablePhones.length} số)`)));
       smAvailablePhones.forEach((row) => {
         const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
-        const checked = smSelectedPhones.has(pn);
-        const checkbox = UI.h('input', {
-          type: 'checkbox',
-          checked,
-          onchange: (e) => {
-            if (e.target.checked) {
-              smSelectedPhones.set(pn, {
-                phoneNumbers: [pn],
-                price: row.price || 0,
-                proposedPrice: row.price || 0,
-                typeNumber: row.typeNumber ?? 99,
-                isVoiceBrandName: row.isVoiceBrandName || false,
-              });
-            } else {
-              smSelectedPhones.delete(pn);
-            }
-          },
+        const cb = UI.h('input', { type: 'checkbox', checked: smSelectedPhones.has(pn),
+          onchange: (e) => { if (e.target.checked) smSelectedPhones.set(pn, toBookItem(row)); else smSelectedPhones.delete(pn); }
         });
-        const priceText = row.price ? `${Number(row.price).toLocaleString('vi-VN')}đ/tháng` : '0đ/tháng';
-        const typeBadge = (row.typeNumberName && row.typeNumberName !== 'Bình thường')
-          ? UI.h('span', { class: 'hint', style: 'color: var(--accent-warn, #e8a95c);' }, row.typeNumberName)
-          : null;
-        smBookPhoneListBody.appendChild(UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 3px 0;' },
-          checkbox,
-          UI.h('span', { class: 'mono' }, pn),
-          UI.h('span', { class: 'hint' }, priceText),
-          ...(typeBadge ? [typeBadge] : [])));
+        const price = row.price ? `${Number(row.price).toLocaleString('vi-VN')}đ` : 'Miễn phí';
+        const typeName = row.phoneNumberType || row.typeNumberName || '';
+        smBookPhoneListBody.appendChild(UI.h('label', { style: 'display:flex;align-items:center;gap:6px;padding:2px 0;cursor:pointer;' },
+          cb,
+          UI.h('span', { style: 'font-family:monospace;font-size:12px;min-width:110px;' }, pn),
+          UI.h('span', { class: 'hint', style: 'font-size:11px;min-width:70px;' }, price),
+          typeName && typeName !== 'Bình thường'
+            ? UI.h('span', { class: 'hint', style: 'font-size:11px;color:var(--accent-warn,#e8a95c);' }, typeName)
+            : null
+        ));
       });
     }
 
-    const autoBookPhoneButton = UI.h('button', {
+    function toBookItem(row) {
+      return {
+        phoneNumbers: [row.phoneNumber || row.phoneNumbers?.[0] || ''],
+        price: row.price || 0,
+        proposedPrice: row.suggestedPrice ?? row.price ?? 0,
+        typeNumber: row.typeDetail ?? row.typeNumber ?? 99,
+        isVoiceBrandName: row.isVoiceBrandName || false,
+      };
+    }
+
+    function renderApprovedPhoneList(phones) {
+      smApprovedPhoneListBody.innerHTML = '';
+      smApprovedPhoneListBody.style.display = '';
+      if (!phones || phones.length === 0) {
+        smApprovedPhoneListBody.appendChild(UI.h('p', { class: 'autoflow-line' }, 'Không tìm thấy số đã đăng ký.'));
+        return;
+      }
+      smApprovedPhoneListBody.appendChild(UI.h('div', { class: 'll-panel-title', style: 'margin-top:10px;' }, 'ĐẦU SỐ ĐÃ ĐĂNG KÝ — chọn để tạo YCHD'));
+      phones.forEach((pn) => {
+        const isSelected = smApprovedPhones.includes(pn);
+        const cb = UI.h('input', { type: 'checkbox', checked: isSelected,
+          onchange: (e) => {
+            if (e.target.checked) { if (!smApprovedPhones.includes(pn)) smApprovedPhones.push(pn); }
+            else smApprovedPhones = smApprovedPhones.filter(x => x !== pn);
+          }
+        });
+        smApprovedPhoneListBody.appendChild(UI.h('label', { style: 'display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer;' },
+          cb,
+          UI.h('span', { style: 'font-family:monospace;font-size:13px;font-weight:600;' }, pn),
+          UI.h('span', { class: 'hint', style: 'font-size:11px;' }, '— đã duyệt, sẵn sàng tạo YCHD')));
+      });
+      smApprovedPhones = [...phones]; // default select all
+    }
+
+    async function loadSmPhones() {
+      const saleEmail = currentSaleEmail();
+      if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+      smBookStatus.innerHTML = '';
+      smBookPaginationBar.innerHTML = '';
+      const line = UI.h('div', { class: 'autoflow-line' }, `⏳ Tải trang ${smBookPage}…`);
+      smBookStatus.appendChild(line);
+      try {
+        const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+        const prefix = smBookPrefixInput.value.trim();
+        const resp = await api.generate('ivoice.sm-search-phone', {
+          smToken, location: locationSelect.value,
+          prefix,
+          page: smBookPage,
+          pageSize: smBookPageSize,
+        });
+        let phones = resp.result.data.phones || [];
+        const total = resp.result.data.total || phones.length;
+        // Khi nhập đủ số điện thoại (10-11 chữ số) → filter client-side chính xác
+        const isFullPhone = /^\d{10,11}$/.test(prefix);
+        if (isFullPhone && prefix) {
+          phones = phones.filter(r => (r.phoneNumber || '').includes(prefix));
+        }
+        smAvailablePhones = phones;
+        smBookTotal = total;
+        smBookTotalPages = Math.max(1, Math.ceil(total / smBookPageSize));
+        renderSmBookPhoneList();
+        if (!isFullPhone) renderSmPagination();
+        else { smBookPaginationBar.innerHTML = ''; }
+        const matchNote = isFullPhone ? ` (lọc khớp "${prefix}")` : ` · tổng ${total.toLocaleString('vi-VN')}`;
+        line.textContent = `✓ ${phones.length} số${matchNote}`;
+      } catch (err) {
+        line.textContent = '✗ ' + (err.message || err);
+        line.classList.add('is-error');
+      }
+    }
+
+    const loadSmPhonesButton = UI.h('button', { type: 'button', class: 'btn-secondary',
+      style: 'padding:5px 14px;font-size:12px;width:auto;background:#1d4ed8;color:#fff;border:none;border-radius:5px;font-weight:600;',
+      onclick: () => { smBookPage = 1; loadSmPhones(); }
+    }, 'Tải số');
+
+    const bookSmPhoneButton = UI.h('button', {
       type: 'button', class: 'btn-generate',
-      style: 'padding: 6px 16px; font-size: 13px; font-weight: 600; width: auto; background: var(--accent-green, #16a34a);',
+      style: 'padding:7px 20px;font-size:13px;font-weight:700;width:auto;background:#16a34a;color:#fff;border:none;border-radius:6px;',
       onclick: async () => {
         const saleEmail = currentSaleEmail();
         const taxCode = taxIdInput.value.trim();
         const wardId = wardSelect.value;
         if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
         if (!taxCode)   { UI.toast('error', 'Cần Mã số thuế — điền Mã cơ hội để tự tra'); return; }
-        if (!wardId)    { UI.toast('error', 'Chọn Phường/Xã trước'); return; }
-        const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
-        if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng để đăng ký'); return; }
-
-        autoBookPhoneButton.disabled = true;
-        smBookStatus.innerHTML = '';
-        const addLine = (txt, isErr = false) => {
-          const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt);
-          smBookStatus.appendChild(l);
-          return l;
-        };
-        const step = addLine('⏳ Đang tìm số trong kho SM (chưa có YCBS) và tạo đầu số…');
-        try {
-          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
-          const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
-          const resp = await api.generate('ivoice.sm-auto-book-phone', {
-            smToken,
-            taxCode,
-            customerName: customerNameVal,
-            cityId: Number(locationSelect.value) || 8,
-            wardId: String(wardId),
-            wardName,
-            street: locationNumberInput.value.trim() || '1 Nguyễn Trãi',
-            saleEmail,
-            saleId: Number(smSaleIdInput.value) || 1000772803,
-            departmentId: Number(smDeptIdInput.value) || 6596,
-            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
-          });
-          const d = resp.result.data;
-          if (d.success === false) {
-            step.textContent = '✗ Tạo đầu số thất bại: ' + (d.error || 'Không book được số');
-            step.classList.add('is-error');
-            if (d.rejected_samples?.length) {
-              addLine('Debug — raw phone JSON (để tìm field phân biệt):', true);
-              d.rejected_samples.slice(0, 2).forEach((s, i) =>
-                addLine(`  [${i}] ${JSON.stringify(s)}`, true));
-            }
-          } else {
-            step.textContent = `✓ Tạo đầu số thành công! YCBS: ${d.requestCode} (id=${d.requestId})`;
-            addLine(`📱 Số đã đăng ký: ${(d.phoneNumbers || []).join(', ')}`);
-            addLine('→ Kiểm tra SM v2 → Danh sách YCBS để xem trạng thái phê duyệt');
-          }
-        } catch (err) {
-          step.textContent = '✗ Tạo đầu số thất bại: ' + (err.message || err);
-          step.classList.add('is-error');
-        } finally {
-          autoBookPhoneButton.disabled = false;
-        }
-      },
-    }, 'Tạo đầu số');
-
-    const loadSmPhonesButton = UI.h('button', {
-      type: 'button', class: 'btn-generate',
-      style: 'padding: 6px 14px; font-size: 12px; width: auto;',
-      onclick: async () => {
-        const saleEmail = currentSaleEmail();
-        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
-        loadSmPhonesButton.disabled = true;
-        smBookStatus.innerHTML = '';
-        const line = UI.h('div', { class: 'autoflow-line' }, '⏳ Đang tải số từ SM v2…');
-        smBookStatus.appendChild(line);
-        try {
-          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
-          const resp = await api.generate('ivoice.sm-search-phone', {
-            smToken, location: locationSelect.value,
-          });
-          smAvailablePhones = resp.result.data.phones || [];
-          smSelectedPhones.clear();
-          renderSmBookPhoneList();
-          line.textContent = `✓ Tìm thấy ${smAvailablePhones.length} số trong kho (tổng: ${resp.result.data.total ?? smAvailablePhones.length})`;
-          if (resp.result.data.rawSample) {
-            const pre = UI.h('pre', { style: 'font-size: 10px; margin: 4px 0; white-space: pre-wrap; color: var(--ink-300);' },
-              'rawSample fields: ' + JSON.stringify(resp.result.data.rawSample, null, 2));
-            smBookStatus.appendChild(pre);
-          }
-        } catch (err) {
-          line.textContent = '✗ Tải số SM thất bại: ' + (err.message || err);
-          line.classList.add('is-error');
-        } finally {
-          loadSmPhonesButton.disabled = false;
-        }
-      },
-    }, 'Tải số từ SM');
-
-    const bookSmPhoneButton = UI.h('button', {
-      type: 'button', class: 'btn-generate',
-      style: 'padding: 6px 14px; font-size: 12px; width: auto; background: var(--accent-blue, #2563eb);',
-      onclick: async () => {
-        const saleEmail = currentSaleEmail();
-        const taxCode = taxIdInput.value.trim();
-        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
-        if (!taxCode) { UI.toast('error', 'Cần Mã số thuế — điền Mã cơ hội để tự tra'); return; }
         if (smSelectedPhones.size === 0) { UI.toast('error', 'Chọn ít nhất 1 số điện thoại'); return; }
-        const wardId = wardSelect.value;
         if (!wardId) { UI.toast('error', 'Chọn Phường/Xã trước'); return; }
-
         const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
         if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng để đăng ký'); return; }
 
         bookSmPhoneButton.disabled = true;
         smBookStatus.innerHTML = '';
-        const addSmLine = (txt) => {
-          const l = UI.h('div', { class: 'autoflow-line' }, txt);
-          smBookStatus.appendChild(l);
-          return l;
+        smApprovedPhoneListBody.style.display = 'none';
+        smApprovedStatus.innerHTML = '';
+        const addL = (txt, isErr = false) => {
+          const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt);
+          smBookStatus.appendChild(l); return l;
         };
 
         const items = [...smSelectedPhones.values()];
         const numbers = items.flatMap(i => i.phoneNumbers).join(', ');
-        const step1 = addSmLine(`⏳ Đang đăng ký ${numbers}…`);
+        const step1 = addL(`⏳ [1/3] Đăng ký ${numbers}…`);
         try {
           const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
           const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
-          const cityIdNum = Number(locationSelect.value) || 8;
-          const resp = await api.generate('ivoice.sm-book-phone', {
-            smToken,
-            items: JSON.stringify(items),
-            taxCode,
-            customerName: customerNameVal,
-            cityId: cityIdNum,
-            wardId: String(wardId),
-            wardName,
+
+          // ── Bước 1: Book + Submit ──────────────────────────────────────
+          const bookResp = await api.generate('ivoice.sm-book-phone', {
+            smToken, items: JSON.stringify(items), taxCode,
+            customerName: customerNameVal, cityId: Number(locationSelect.value) || 8,
+            wardId: String(wardId), wardName,
             street: locationNumberInput.value.trim() || '1 Nguyễn Trãi',
             saleEmail,
             saleId: Number(smSaleIdInput.value) || 1000772803,
             departmentId: Number(smDeptIdInput.value) || 6596,
             divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
           });
-          const d = resp.result.data;
-          step1.textContent = `✓ Đăng ký thành công! YCBS: ${d.requestCode} (id=${d.requestId})`;
-          addSmLine(`📱 Số đã đăng ký: ${(d.phoneNumbers || items.flatMap(i => i.phoneNumbers)).join(', ')}`);
-          addSmLine('→ Kiểm tra trên SM v2 → Danh sách YCBS để xem trạng thái');
+          const bd = bookResp.result.data;
+          const requestCode = bd.requestCode || '';
+          step1.textContent = `✓ [1/3] Đã đăng ký YCBS: ${requestCode} (id=${bd.requestId || ''})`;
+
+          // ── Bước 2: Poll duyệt (typeNumber=99 tự duyệt ngay) ──────────
+          const step2 = addL(`⏳ [2/3] Chờ hệ thống duyệt YCBS ${requestCode}…`);
+          let approved = false, bookedPhones = [];
+          const MAX_POLL = 20;
+          for (let attempt = 1; attempt <= MAX_POLL; attempt++) {
+            await new Promise(r => setTimeout(r, attempt === 1 ? 2000 : 3000));
+            try {
+              const sr = await api.generate('ivoice.sm-booking-status', { smToken, requestCode });
+              const sd = sr.result.data;
+              if (sd.approved) {
+                approved = true;
+                bookedPhones = (sd.phoneNumbers || '').split(',').map(x => x.trim()).filter(Boolean);
+                step2.textContent = `✓ [2/3] YCBS ${requestCode} đã duyệt — ${sd.statusLabel}`;
+                break;
+              }
+              step2.textContent = `⏳ [2/3] Lần ${attempt}/${MAX_POLL} — ${sd.statusLabel || 'Đang chờ'}… (~${((MAX_POLL - attempt) * 3)}s còn lại)`;
+            } catch (_) { /* retry */ }
+          }
+          if (!approved) {
+            step2.textContent = `⚠ [2/3] YCBS ${requestCode} chưa tự duyệt sau ${MAX_POLL} lần (~${MAX_POLL*3}s) — tự duyệt sẽ hoàn tất trên SM portal`;
+            step2.classList.add('is-error');
+            bookedPhones = items.flatMap(i => i.phoneNumbers);
+          }
+
+          // ── Bước 3: Inject vào danh sách SĐT trên + auto-select ─────
+          addL(`✓ [3/3] Đầu số đã đăng ký: ${bookedPhones.join(', ')}`);
+          smApprovedPhones = bookedPhones;
+          renderApprovedPhoneList(bookedPhones);
+          // Thêm số đã book vào danh sách "SỐ ĐIỆN THOẠI" phía trên để tạo YCHD
+          bookedPhones.forEach(pn => {
+            const existing = availablePhones.find(r => r.phoneNumber === pn);
+            if (!existing) {
+              availablePhones.push({ id: 'sm-booked-' + pn, phoneNumber: pn, subcriberCharge: 0 });
+            }
+            const ph = availablePhones.find(r => r.phoneNumber === pn);
+            if (ph) selectedPhoneIds.add(ph.id);
+          });
+          renderPhoneList();
+          phoneStatus.textContent = `✓ Số vừa đăng ký: ${bookedPhones.join(', ')} (đã tự chọn)`;
+
         } catch (err) {
           step1.textContent = '✗ Đăng ký thất bại: ' + (err.message || err);
           step1.classList.add('is-error');
@@ -4405,6 +4540,43 @@
         }
       },
     }, 'Đăng ký số đã chọn');
+
+    const autoBookPhoneButton = UI.h('button', {
+      type: 'button', class: 'btn-secondary',
+      style: 'padding:5px 14px;font-size:12px;width:auto;background:#7c3aed;color:#fff;border:none;border-radius:5px;font-weight:600;',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        const taxCode = taxIdInput.value.trim();
+        const wardId = wardSelect.value;
+        if (!saleEmail || !taxCode || !wardId) { UI.toast('error', 'Cần Sale, MST, Phường/Xã'); return; }
+        const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
+        if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng'); return; }
+        autoBookPhoneButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const addL = (txt, isErr = false) => { const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt); smBookStatus.appendChild(l); return l; };
+        const step = addL('⏳ Auto-search + book số Bình thường…');
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
+          const resp = await api.generate('ivoice.sm-auto-book-phone', {
+            smToken, taxCode, customerName: customerNameVal,
+            cityId: Number(locationSelect.value) || 8, wardId: String(wardId), wardName,
+            street: locationNumberInput.value.trim() || '1 Nguyễn Trãi', saleEmail,
+            saleId: Number(smSaleIdInput.value) || 1000772803,
+            departmentId: Number(smDeptIdInput.value) || 6596,
+            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
+          });
+          const d = resp.result.data;
+          if (d.success === false) { step.textContent = '✗ ' + (d.error || 'Không book được số'); step.classList.add('is-error'); }
+          else {
+            const phones = d.phoneNumbers || [];
+            step.textContent = `✓ YCBS: ${d.requestCode} · Số: ${phones.join(', ')}`;
+            smApprovedPhones = phones; renderApprovedPhoneList(phones);
+          }
+        } catch (err) { step.textContent = '✗ ' + (err.message || err); step.classList.add('is-error'); }
+        finally { autoBookPhoneButton.disabled = false; }
+      },
+    }, 'Auto-book');
 
     async function searchPhones() {
       const saleEmail = currentSaleEmail();
@@ -4749,50 +4921,71 @@
       field('Ngày hẹn triển khai', deployDateInput));
 
     const phoneFormBody = UI.h('div', { class: 'gen-body' },
-      UI.h('div', { class: 'field-grid-3' },
-        phoneContractSlot,
-        field('Hình thức thanh toán', paymentMethodInput),
-        field('Giá trị HĐ/PL', contractValueInput)),
-      UI.h('div', { class: 'field-grid' },
-        field('Ghi chú', notesInput),
-        field('Mô tả', descriptionInput)),
-      UI.h('div', { class: 'field-grid-3' },
-        phoneDeploySlot,
-        field('Auto Call', autoCallSelect),
-        field('IP kết nối', ipMainInput),
-        field('Nền tảng', platformSelect, 'đổi lại sẽ search số điện thoại theo nền tảng đó')),
+      ...(() => {
+        const col = (title, ...kids) => {
+          const body = UI.h('div', { style: 'display:none' }, ...kids);
+          const arrow = UI.h('span', {}, '▸');
+          const head = UI.h('div', { style: 'cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;margin-top:12px;font-size:11px;color:var(--ink-400,#888);letter-spacing:.05em;font-weight:600;text-transform:uppercase;' }, arrow, title);
+          head.addEventListener('click', () => { const o = body.style.display === 'none'; body.style.display = o ? '' : 'none'; arrow.textContent = o ? '▾' : '▸'; });
+          return [head, body];
+        };
+        return [
+          ...col('Thông tin hợp đồng',
+            UI.h('div', { class: 'field-grid-3' },
+              phoneContractSlot,
+              field('Hình thức thanh toán', paymentMethodInput),
+              field('Giá trị HĐ/PL', contractValueInput)),
+            UI.h('div', { class: 'field-grid' },
+              field('Ghi chú', notesInput),
+              field('Mô tả', descriptionInput))),
+          ...col('Thông tin triển khai',
+            UI.h('div', { class: 'field-grid-3' },
+              phoneDeploySlot,
+              field('Auto Call', autoCallSelect),
+              field('IP kết nối', ipMainInput))),
+        ];
+      })(),
+      field('Nền tảng', platformSelect, 'đổi lại sẽ search số điện thoại theo nền tảng đó'),
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Số điện thoại'), phoneStatus),
         UI.h('div', { style: 'margin-top: 8px;' }, phoneListBody)),
-      UI.h('div', { class: 'd-block', style: 'border: 1px solid var(--ink-700); border-radius: 8px; padding: 12px; margin-top: 8px;' },
-        UI.h('div', { class: 'field-label', style: 'margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;' },
+      UI.h('div', { class: 'd-block', style: 'border:1px solid var(--ink-700);border-radius:8px;padding:12px;margin-top:8px;' },
+        UI.h('div', { class: 'field-label', style: 'margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;' },
           UI.h('span', { class: 'lbl' }, 'Đăng ký số điện thoại (SM v2)'),
           UI.h('span', { class: 'hint' }, '— tạo YCBS trực tiếp trên SM portal')),
-        UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap: wrap; margin-bottom: 10px;' },
-          UI.h('span', { class: 'hint' }, 'Tên KH:'),
-          smCustomerNameInput),
-        UI.h('div', { style: 'margin-bottom: 8px;' },
-          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap: wrap; margin-bottom: 6px;' },
-            loadSmPhonesButton,
-            bookSmPhoneButton,
-            UI.h('span', { class: 'hint' }, '— hoặc:'),
-            autoBookPhoneButton),
-          UI.h('div', { style: 'margin-top: 6px;' }, smBookPhoneListBody)),
-        UI.h('details', { style: 'font-size: 12px;' },
-          UI.h('summary', { style: 'color: var(--ink-300); cursor: pointer; user-select: none;' }, 'Tham số SM (Sale ID / Dept / Division) — click để mở'),
-          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'margin-top: 6px; flex-wrap: wrap;' },
+        UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap:wrap;margin-bottom:8px;' },
+          UI.h('span', { class: 'hint' }, 'Tên KH:'), smCustomerNameInput),
+        UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap:wrap;margin-bottom:6px;' },
+          smBookPrefixInput, loadSmPhonesButton,
+          UI.h('span', { class: 'hint', style: 'margin-left:6px;' }, '—'), autoBookPhoneButton),
+        smBookPaginationBar,
+        UI.h('div', { style: 'max-height:320px;overflow-y:auto;border:1px solid var(--ink-700);border-radius:4px;padding:6px 10px;margin:6px 0 8px;' }, smBookPhoneListBody),
+        UI.h('div', { style: 'margin-bottom:8px;' }, bookSmPhoneButton),
+        smApprovedPhoneListBody,
+        smApprovedStatus,
+        UI.h('details', { style: 'font-size:12px;margin-top:6px;' },
+          UI.h('summary', { style: 'color:var(--ink-300);cursor:pointer;user-select:none;' }, 'Tham số SM (Sale ID / Dept / Division)'),
+          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'margin-top:6px;flex-wrap:wrap;' },
             UI.h('span', { class: 'hint' }, 'Sale ID:'), smSaleIdInput,
             UI.h('span', { class: 'hint' }, 'Dept ID:'), smDeptIdInput,
-            UI.h('span', { class: 'hint' }, 'Division:'), smDivCodeInput,
-            UI.h('span', { class: 'hint' }, '— override khi Sale không phải ThiTLH'))),
+            UI.h('span', { class: 'hint' }, 'Division:'), smDivCodeInput)),
         smBookStatus),
-      field('ListMember (JSON)', listMemberJsonInput, 'RefibbmembersId chưa rõ nguồn lấy — sửa tay theo Sale thật'),
-      UI.h('label', { class: 'd-block' },
-        UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Liên hệ thu cước')),
-        UI.h('div', { style: 'margin-top: 6px;' }, billingListBody, addBillingButton)),
-      UI.h('label', { class: 'd-block' },
-        UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Liên hệ kỹ thuật')),
-        UI.h('div', { style: 'margin-top: 6px;' }, techListBody, addTechButton)),
+      ...(() => {
+        const col2 = (title, ...kids) => {
+          const body = UI.h('div', { style: 'display:none' }, ...kids);
+          const arrow = UI.h('span', {}, '▸');
+          const head = UI.h('div', { style: 'cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;margin-top:12px;font-size:11px;color:var(--ink-400,#888);letter-spacing:.05em;font-weight:600;text-transform:uppercase;' }, arrow, title);
+          head.addEventListener('click', () => { const o = body.style.display === 'none'; body.style.display = o ? '' : 'none'; arrow.textContent = o ? '▾' : '▸'; });
+          return [head, body];
+        };
+        return [
+          ...col2('ListMember (JSON)', field('ListMember (JSON)', listMemberJsonInput, 'RefibbmembersId chưa rõ nguồn lấy — sửa tay theo Sale thật')),
+          ...col2('Liên hệ thu cước',
+            UI.h('div', { style: 'margin-top:6px;' }, billingListBody, addBillingButton)),
+          ...col2('Liên hệ kỹ thuật',
+            UI.h('div', { style: 'margin-top:6px;' }, techListBody, addTechButton)),
+        ];
+      })(),
       UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0; border-top: 1px solid var(--ink-700); margin-top: 6px;' },
         autoApproveCheckbox,
         UI.h('span', { class: 'lbl' }, 'Tự động duyệt BGĐ + CM ngay sau khi Tạo thành công'),
@@ -4897,7 +5090,7 @@
       phone1800ListBody.appendChild(UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
         'Đã đổi vùng miền — bấm "Tải đầu số" lại.'));
     });
-    const districtId1800Input = UI.h('input', { class: 'app-input', type: 'number', value: '0',
+    const districtId1800Input = UI.h('input', { class: 'app-input', type: 'number', value: '1000009799',
       placeholder: 'vd: 1000009799 — ward-id của địa chỉ thanh toán' });
     const billing1800Name = UI.h('input', { class: 'app-input', type: 'text', value: randVnName() });
     const billing1800Phone = UI.h('input', { class: 'app-input', type: 'text', value: randVnPhone() });
@@ -5143,20 +5336,17 @@
           phone1800Status),
         UI.h('div', { style: 'margin-top: 6px;' }, loadPhone1800Button),
         UI.h('div', { style: 'margin-top: 8px;' }, phone1800ListBody)),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ thu cước'),
+      foldable('Liên hệ thu cước',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', billing1800Name),
           field('SĐT', billing1800Phone),
           field('Email', billing1800Email))),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ kỹ thuật'),
+      foldable('Liên hệ kỹ thuật',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', tech1800Name),
           field('SĐT', tech1800Phone),
           field('Email', tech1800Email))),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Cấu hình đường truyền SIP'),
+      foldable('Cấu hình đường truyền SIP',
         UI.h('div', { class: 'field-grid-3' },
           field('IP kết nối', ipMain1800Input),
           field('Port SIP', portMain1800),
@@ -5540,8 +5730,7 @@
         cskhDeploySlot,
         field('District ID (địa chỉ thanh toán)', districtIdCskhInput, 'ward-id của billing address — vd: 1000009712'),
         field('Auto Call', autoCallCskhSelect)),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Nền tảng & Đối tác (quyết định danh sách số)'),
+      foldable('Nền tảng & Đối tác (quyết định danh sách số)',
         UI.h('div', { class: 'field-grid-3' },
           field('Nền tảng', platformCskhSelect, '81=VOIP, 82=Brandname'),
           field('Đối tác triển khai', partnerCskhSelect, 'ViHAT=2 (đã xác nhận có số)'),
@@ -5552,8 +5741,7 @@
           phoneCskhStatus),
         UI.h('div', { style: 'margin-top: 6px;' }, loadPhoneCskhButton),
         UI.h('div', { style: 'margin-top: 8px;' }, phoneCskhListBody)),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Cấu hình kết nối (SIP)'),
+      foldable('Cấu hình kết nối (SIP)',
         UI.h('div', { class: 'field-grid-3' },
           field('IP kết nối', ipMainCskhInput),
           field('Port SIP', portMainCskhInput),
@@ -5563,14 +5751,12 @@
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Giá bán theo hướng gọi (JSON)')),
         priceJsonCskhInput,
         UI.h('span', { class: 'hint' }, 'lấy sẵn từ cấu hình đầu số — để [] nếu không có')),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ thu cước'),
+      foldable('Liên hệ thu cước',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', billingCskhName),
           field('SĐT', billingCskhPhone),
           field('Email', billingCskhEmail))),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ kỹ thuật'),
+      foldable('Liên hệ kỹ thuật',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', techCskhName),
           field('SĐT', techCskhPhone),
@@ -6107,15 +6293,13 @@
         field('Số lượng gói', qtyOncallInput),
         field('Số tháng sử dụng', monthsOncallInput),
         field('VAT (%)', vatOncallInput)),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Thông số dịch vụ OnCallCX'),
+      foldable('Thông số dịch vụ OnCallCX',
         UI.h('label', { class: 'd-block' },
           UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Email user CRM/CX'), emailCrmOncallStatus),
           emailCrmOncallInput,
           UI.h('div', { style: 'margin-top:6px;' }, validateEmailOncallButton)),
         UI.h('div', { style: 'margin-top:8px;' }, field('Thông tin modem (site KHG)', modemOncallInput))),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Domain (OnCallCX)'),
+      foldable('Domain (OnCallCX)',
         UI.h('div', { class: 'field-grid-3' },
           field('Loại domain', domainTypeOncallSelect),
           field('Thông tin email server', emailServerOncallInput),
@@ -6126,14 +6310,12 @@
         voiceContractOncallInput,
         UI.h('div', { style: 'margin:6px 0;' }, loadPhoneOncallButton),
         phoneOncallListBody),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ thu cước'),
+      foldable('Liên hệ thu cước',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', billingOncallName),
           field('SĐT', billingOncallPhone),
           field('Email', billingOncallEmail))),
-      UI.h('fieldset', { style: 'border: 1px solid var(--ink-700); border-radius: 4px; padding: 10px; margin: 8px 0;' },
-        UI.h('legend', { class: 'hint', style: 'padding: 0 6px;' }, 'Liên hệ kỹ thuật'),
+      foldable('Liên hệ kỹ thuật',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', techOncallName),
           field('SĐT', techOncallPhone),
@@ -6799,7 +6981,7 @@
         field('Dịch vụ cần khảo sát', typeSelect, 'Nhóm - Loại')))
       // (user 2026-11-30: bỏ dòng tóm tắt + Mã KH/RefCode/MST + "Chưa hỗ trợ" khỏi
       // trang LL — các input vẫn giữ giá trị ngầm, chỉ không render.)
-    : pageKind === 'sm' ? UI.h('div', { class: 'gen-body' },
+    : (pageKind === 'sm' || pageKind === 'ivoice') ? UI.h('div', { class: 'gen-body' },
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Mã cơ hội')),
         opportunityCodeInput,
@@ -6817,7 +6999,7 @@
         field('RefCode', refCodeInput, 'tự động lấy từ Mã cơ hội'),
         field('Mã số thuế KH', taxIdInput, 'tự động lấy từ Mã cơ hội')));
 
-    const typePickerBar = (pageKind === 'll' || pageKind === 'sm') ? null : UI.h('div', {
+    const typePickerBar = (pageKind === 'll' || pageKind === 'sm' || pageKind === 'ivoice') ? null : UI.h('div', {
       class: 'gen-body',
       style: 'border-bottom: 1px solid var(--ink-700); padding-bottom: 14px; margin-bottom: 0;',
     },

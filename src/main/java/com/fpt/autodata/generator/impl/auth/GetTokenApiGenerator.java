@@ -172,8 +172,9 @@ public class GetTokenApiGenerator implements Generator {
                 if (resp.statusCode() != 302) {
                     tgtCache.invalidate(username);
                     if (resp.statusCode() == 401) {
-                        // Rate-limited → tự động fallback sang Selenium
-                        return loginViaSelenium(username, password, t0);
+                        // Rate-limited bởi CAS — báo lỗi rõ, KHÔNG fallback Selenium (tránh timeout 15s)
+                        throw new GeneratorException(
+                            "CAS 401 (rate-limit) — chờ ~30s rồi thử lại. Nếu tiếp tục lỗi: kiểm tra tài khoản " + username);
                     }
                     throw new GeneratorException(
                         "Step 2 POST thất bại — server trả " + resp.statusCode()

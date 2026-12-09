@@ -65,7 +65,8 @@ public class SmIvoiceSearchPhoneGenerator implements Generator {
                         .hint("1 = Điện thoại cố định"),
                 ParamSpec.text("prefix").label("Lọc đầu số").defaultValue("")
                         .hint("Nhập đầu số để lọc, vd: 028; để trống = tất cả"),
-                ParamSpec.number("pageSize").label("Số lượng lấy").defaultValue(50)
+                ParamSpec.number("page").label("Trang").defaultValue(1),
+                ParamSpec.number("pageSize").label("Số lượng / trang").defaultValue(25)
         );
     }
 
@@ -75,7 +76,8 @@ public class SmIvoiceSearchPhoneGenerator implements Generator {
         String location   = Params.optString(p, "location", "8");
         String serviceType = Params.optString(p, "serviceType", "1");
         String prefix     = Params.optString(p, "prefix", "");
-        int    pageSize   = (int) Params.optInt(p, "pageSize", 50);
+        int    page       = (int) Params.optInt(p, "page", 1);
+        int    pageSize   = (int) Params.optInt(p, "pageSize", 25);
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -87,7 +89,7 @@ public class SmIvoiceSearchPhoneGenerator implements Generator {
                 .append("?serviceType=").append(serviceType)
                 .append("&location=").append(location)
                 .append("&phoneNumberStatus=0")
-                .append("&page=1")
+                .append("&page=").append(page)
                 .append("&pageSize=").append(pageSize);
         if (prefix != null && !prefix.isBlank()) {
             url.append("&prefix=").append(prefix);
