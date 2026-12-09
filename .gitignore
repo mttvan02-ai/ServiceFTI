@@ -8,3 +8,6 @@ logs/
 ThongtinHD
 ~$*
 audit.jsonl
+
+# Playwright MCP snapshots/screenshots (local only)
+.playwright-mcp/

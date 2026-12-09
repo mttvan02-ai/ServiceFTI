@@ -319,6 +319,7 @@ code, pre, .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
 }
 .icon-btn:hover { color: var(--lime-400); border-color: var(--lime-500); }
 .icon-btn.danger:hover { color: var(--coral-400); border-color: var(--coral-400); }
+.icon-btn:disabled { opacity: .4; cursor: not-allowed; pointer-events: none; }
 
 .gen-result pre {
   margin: 0; padding: 12px; max-height: 280px; overflow: auto;
@@ -462,3 +463,90 @@ code, pre, .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
   .field-grid { grid-template-columns: 1fr; }
   .field-grid-3 { grid-template-columns: 1fr; }
 }
+
+/* ── LL: Bước 1/2 Tạo yêu cầu khảo sát (2026-11-30) ─────────────────────── */
+.ll-step-eyebrow { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--lime-400); margin-bottom: 6px; }
+.ll-step2 { border-top: 1px solid var(--ink-700); margin-top: 8px; padding-top: 18px; }
+/* gen-body là grid cột "auto" → bảng min-width 900px kéo cả Bước 2 tràn khỏi card. Khoá cột theo bề ngang card, bảng tự cuộn ngang trong .ll-table-wrap. */
+.ll-step2 { grid-template-columns: minmax(0, 1fr); }
+.ll-step2 > *, .ll-panel, .ll-table-wrap { min-width: 0; }
+.gen-body a { overflow-wrap: anywhere; }
+.ll-step2-head { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; }
+.ll-step2-head .ll-step-eyebrow { margin: 0; }
+.ll-step2-title { margin: 0; font-size: 1.35rem; font-weight: 700; letter-spacing: .03em; text-align: center; white-space: nowrap; }
+.ll-submit-top { width: auto; justify-self: end; padding: 8px 18px; }
+.ll-tags { display: flex; justify-content: center; gap: 8px; margin: 8px 0 14px; }
+.ll-tag { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid; }
+.ll-tag:empty { display: none; }
+.ll-tag-green { color: var(--lime-400); border-color: var(--lime-600); }
+.ll-tag-orange { color: var(--amber-400); border-color: var(--amber-400); }
+.ll-panel { border: 1px solid var(--ink-700); border-radius: 12px; padding: 14px 16px; margin-top: 14px; background: var(--ink-900); }
+.ll-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.ll-panel-title { font-weight: 700; font-size: 13px; letter-spacing: .04em; margin-bottom: 10px; }
+.ll-panel-head .ll-panel-title { margin-bottom: 0; }
+.ll-add-btn { width: auto; padding: 6px 14px; }
+.btn-secondary-ll { background: var(--ink-700); color: var(--ink-100); box-shadow: none; width: auto; padding: 8px 16px; }
+.btn-secondary-ll:hover { background: var(--ink-600); }
+.ll-add-form { border: 1px dashed var(--ink-600); border-radius: 10px; padding: 12px 14px; margin-top: 12px; }
+.ll-add-form .d-flex .btn-generate { width: auto; padding: 8px 16px; }
+.ll-subtitle { font-size: 12px; font-weight: 700; color: var(--ink-300); text-transform: uppercase; letter-spacing: .06em; margin: 10px 0 6px; }
+.ll-table-wrap { overflow-x: auto; margin-top: 12px; }
+.ll-table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 900px; }
+.ll-table th { text-align: left; font-weight: 600; padding: 8px 10px; background: var(--ink-800); border-bottom: 1px solid var(--ink-700); white-space: nowrap; }
+.ll-table td { padding: 8px 10px; border-bottom: 1px solid var(--ink-800); vertical-align: top; }
+.ll-empty { text-align: center; color: var(--ink-400); padding: 28px 0 !important; }
+.ll-link-btn { background: none; border: 0; color: var(--coral-400); cursor: pointer; padding: 0; }
+
+/* LL: tab loại địa chỉ khảo sát (Trong nước / Quốc tế / Trong DC) — 2026-11-30 */
+.ll-addr-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ll-addr-tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--ink-700); border-radius: 10px; background: var(--ink-900); }
+.ll-addr-tab { background: none; border: 0; color: var(--ink-300); font-size: 12px; font-weight: 600; padding: 5px 12px; border-radius: 7px; cursor: pointer; }
+.ll-addr-tab:hover { color: var(--ink-100, #fff); }
+.ll-addr-tab.is-active { background: var(--ink-700); color: var(--lime-400); }
+
+/* opportunity.api: 2 nút sau khi tạo cơ hội (Mở cơ hội / Copy mã CH) — 2026-11-30 */
+.gen-result-banner .opp-actions { display: inline-flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.btn-opp-action { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; padding: 5px 12px;
+  border-radius: 8px; border: 1px solid var(--lime-600); background: transparent; color: var(--lime-400); cursor: pointer; text-decoration: none; }
+.btn-opp-action:hover { background: var(--lime-400); color: var(--ink-900); }
+.gen-result-banner a.btn-opp-action { margin-left: 0; color: var(--lime-400); }
+.gen-result-banner a.btn-opp-action:hover { color: var(--ink-900); text-decoration: none; }
+
+/* Bootstrap .d-block là display:block!important → thuộc tính hidden bị vô hiệu (Port Interface/Băng thông GIA không ẩn được). */
+.d-block[hidden] { display: none !important; }
+
+/* Dòng trạng thái tra Mã cơ hội nằm ngoài .field-label → trước đây không có kiểu (chữ to, trắng). */
+.opp-lookup-status { display: block; margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink-400); font-family: 'JetBrains Mono', monospace; }
+.opp-lookup-status.is-error { color: var(--coral-400); }
+.ll-addr-tab:disabled { opacity: .35; cursor: not-allowed; }
+/* LL Cloud connect — khối CSP */
+.ll-csp { border-top: 1px dashed var(--ink-700); margin-top: 12px; padding-top: 4px; }
+.ll-check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; margin: 4px 0 10px; cursor: pointer; }
+/* LL Bước 3 — danh sách Mã khảo sát tick chọn */
+.ll-codes-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; margin-bottom: 10px; }
+.ll-codes-list .ll-check { margin: 2px 0; }
+
+/* ── LL: thanh tiến trình theo bước ("Chạy tới") + thanh tổng luồng ── */
+.ll-stagewrap { margin: 6px 0 10px; }
+.ll-stagebar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ll-stage { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 5px; border-radius: 999px;
+  border: 1px solid var(--ink-700); background: var(--ink-900); color: var(--ink-100); font-size: 12px; line-height: 1.2; cursor: default; transition: opacity .15s, border-color .15s, background .15s; }
+.ll-stagebar.is-selectable .ll-stage, .ll-pipe .ll-stage { cursor: pointer; }
+.ll-stage:disabled { opacity: 1; }
+.ll-stage-dot { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--ink-700); color: var(--ink-100); font-size: 11px; font-weight: 600; }
+.ll-stage-sep { width: 14px; height: 2px; background: var(--ink-700); border-radius: 2px; }
+.ll-stage.is-off { opacity: .38; }
+.ll-stage.is-stop { border-color: #4f8cff; box-shadow: 0 0 0 1px #4f8cff inset; }
+.ll-stage.is-alt { border-style: dashed; margin-left: 10px; }
+.ll-stage.is-run .ll-stage-dot { background: #d9a400; color: #111; animation: llpulse 1s ease-in-out infinite; }
+.ll-stage.is-ok .ll-stage-dot { background: #2fa866; color: #fff; }
+.ll-stage.is-ok { border-color: #2fa866; }
+.ll-stage.is-err .ll-stage-dot { background: #e0524a; color: #fff; }
+.ll-stage.is-err { border-color: #e0524a; }
+.ll-stage.is-skip .ll-stage-dot { background: #6b6b76; color: #fff; }
+.ll-stagebar-hint { font-size: 12px; color: var(--ink-300); margin-top: 4px; }
+.ll-pipe-wrap { padding-bottom: 0; }
+.ll-pipe .ll-stage { font-size: 13px; padding: 6px 12px 6px 6px; }
+.autoflow-line.is-muted { color: #8a8a96; }
+@keyframes llpulse { 0%,100% { opacity: 1; } 50% { opacity: .45; } }

@@ -101,10 +101,13 @@ public class GetLlSessionApiGenerator implements Generator {
                 loc = loc.replace("http://ftms-stag", "https://ftms-stag");
 
                 if (loc.contains("signincas")) {
+                    // /ll/account/login trả service= ĐÃ URL-encode (https%3A%2F%2F...)
+                    // → CAS_PAT (dạng raw) không match; phải decode nhánh fallback,
+                    // nếu không Step 2 encode lần 2 → CAS không cấp ticket.
                     Matcher m = CAS_PAT.matcher(loc);
-                    casServiceUrl = m.find()
-                        ? java.net.URLDecoder.decode(m.group(1), java.nio.charset.StandardCharsets.UTF_8)
-                        : loc.substring(loc.indexOf("service=") + 8);
+                    String raw = m.find() ? m.group(1) : loc.substring(loc.indexOf("service=") + 8);
+                    casServiceUrl = java.net.URLDecoder.decode(raw, java.nio.charset.StandardCharsets.UTF_8)
+                        .replace("http://ftms-stag", "https://ftms-stag");
                     break;
                 }
                 if (loc.isBlank() || resp.statusCode() == 200) break;

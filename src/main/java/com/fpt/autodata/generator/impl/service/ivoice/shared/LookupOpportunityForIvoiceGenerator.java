@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -81,7 +82,10 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
                 ParamSpec.text("opportunityCode").label("Mã cơ hội").required()
                         .placeholder("CH00085410"),
                 ParamSpec.text("serviceType").label("Loại dịch vụ (lọc services[])").defaultValue("1")
-                        .hint("1 = Điện thoại cố định — nếu cơ hội có nhiều dịch vụ, lấy đúng registrationId của loại này")
+                        .hint("1 = Điện thoại cố định — nếu cơ hội có nhiều dịch vụ, lấy đúng registrationId của loại này"),
+                ParamSpec.bool("requireRegistration").label("Bắt buộc có registrationId")
+                        .defaultValue(true)
+                        .hint("false = vẫn trả customer/taxId/sale/services dù cơ hội chưa qua bước Yêu cầu tạo HĐ (trang LL dùng)")
         );
     }
 
@@ -91,6 +95,7 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
         String baseUrl = Params.optString(p, "baseUrl", properties.getApi().getBaseUrl()).replaceAll("/$", "");
         String opportunityCode = Params.requireString(p, "opportunityCode");
         String serviceTypeFilter = Params.optString(p, "serviceType", "1");
+        boolean requireRegistration = !"false".equalsIgnoreCase(Params.optString(p, "requireRegistration", "true"));
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -123,10 +128,10 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
                 if (rid != 0) { registrationId = rid; break; }
             }
         }
-        if (registrationId == null) {
+        if (registrationId == null && requireRegistration) {
             throw new GeneratorException("Cơ hội " + opportunityCode + " chưa có registrationId nào (chưa qua bước Yêu cầu tạo HĐ) — services=" + opp.path("services"));
         }
-        String refCode = opportunityCode + "_" + registrationId;
+        String refCode = registrationId == null ? null : opportunityCode + "_" + registrationId;
 
         String custUrl = baseUrl + "/customners/" + customerId; // sic — real endpoint is misspelled, confirmed live 2026-09-03
         trace(log, "GET " + custUrl);
@@ -140,7 +145,26 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
 
         // saleName từ approval.saleName (AM của cơ hội) — giúp UI auto-fill
         // "Tài khoản Sale" khỏi nhập tay, thay vì chỉ dùng account xác thực.
+        // Live 2026-11-30: approval=null với cơ hội mới → lấy saleName/sale ở cấp
+        // ngoài cùng (sale = {userName, fullName, email, ...}).
         String saleName = opp.path("approval").path("saleName").asText(null);
+        if (saleName == null || saleName.isBlank()) saleName = opp.path("saleName").asText(null);
+        String saleEmail = opp.path("sale").path("email").asText(null);
+        String saleFullName = opp.path("sale").path("fullName").asText(null);
+
+        // Toàn bộ dịch vụ của cơ hội (UI lọc dropdown "Loại dịch vụ" theo đây;
+        // mỗi dịch vụ có registrationId riêng → RefCode riêng).
+        List<Map<String, Object>> services = new ArrayList<>();
+        for (JsonNode svc : opp.path("services")) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("serviceGroup", svc.path("serviceGroup").asText(null));
+            m.put("serviceGroupName", svc.path("serviceGroupName").asText(null));
+            m.put("serviceType", svc.path("serviceType").asText(null));
+            m.put("serviceTypeName", svc.path("serviceTypeName").asText(null));
+            int rid = svc.path("registrationId").asInt(0);
+            m.put("registrationId", rid == 0 ? null : rid);
+            services.add(m);
+        }
 
         // customerName từ customer object — dùng cho SM v2 booking (ivoice.sm-book-phone)
         // Thử nhiều field vì BMS customer API trả tên ở field khác nhau tùy loại KH
@@ -165,6 +189,9 @@ public class LookupOpportunityForIvoiceGenerator implements Generator {
                 .put("refCode", refCode)
                 .put("taxId", taxId)
                 .put("saleName", saleName)
+                .put("saleEmail", saleEmail)
+                .put("saleFullName", saleFullName)
+                .put("services", services)
                 .put("customerName", customerName)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
