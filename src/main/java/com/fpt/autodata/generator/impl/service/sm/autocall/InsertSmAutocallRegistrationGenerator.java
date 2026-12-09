@@ -175,21 +175,26 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         String smUrl = SM_SD_BASE + "/registrations";
         String smResult;
         trace(log, "POST " + smUrl + " svcGroup=13000 svcType=13009 refCode=" + refCode + " packId=" + packId);
-        try {
-            JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
-            smResult = smResp != null ? smResp.toString() : "{}";
-            boolean ok = smResp != null && smResp.path("success").asBoolean(false);
-            if (ok) { trace(log, "SM SD POST OK"); }
-            else {
-                String msg = smResp != null ? smResp.path("error").path("message").asText("?") : "?";
-                String detail = smResp != null ? smResp.path("error").path("errors").toString() : "";
-                trace(log, "SM SD NOTOK: " + msg + (detail.isEmpty() ? "" : " | errors=" + detail));
-                smResult = "sm-failed: " + msg;
+        JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
+        smResult = smResp != null ? smResp.toString() : "{}";
+        boolean smOk = smResp != null && smResp.path("success").asBoolean(false);
+        if (smOk) {
+            trace(log, "SM SD POST OK");
+        } else {
+            String smMsg = smResp != null ? smResp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
+            if (smMsg != null && (smMsg.contains("đã tồn tại") || smMsg.contains("already exist"))) {
+
+                trace(log, "SM đã tồn tại refCode — bỏ qua insert, tiếp tục bước BMS: " + smMsg);
+
+                smResult = "sm-skip-already-exists: " + smMsg;
+
+            } else {
+
+                trace(log, "SM SD NOTOK: " + smMsg);
+
+                throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
+
             }
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM lỗi: " + m.substring(0, Math.min(250, m.length())));
-            smResult = "sm-exception: " + m.substring(0, Math.min(250, m.length()));
         }
 
         long contractValue = feeContract + monthlyFee;

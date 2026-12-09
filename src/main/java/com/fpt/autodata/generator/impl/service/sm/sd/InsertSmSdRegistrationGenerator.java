@@ -273,21 +273,21 @@ public class InsertSmSdRegistrationGenerator implements Generator {
         String smEndpointUsed = SM_SD_BASE + "/registrations";
         String smResult;
         trace(log, "POST " + smEndpointUsed + " serviceGroup=" + serviceGroup + " serviceType=" + serviceType + " refCode=" + refCode + " packId=" + packId);
-        try {
-            JsonNode smResp = postJson(client, smEndpointUsed, smToken, toJson(smBody), log);
-            smResult = smResp != null ? smResp.toString() : "{}";
-            boolean smSuccess = smResp != null && smResp.path("success").asBoolean(false);
-            if (smSuccess) {
-                trace(log, "SM SD POST /registrations OK");
+        JsonNode smResp = postJson(client, smEndpointUsed, smToken, toJson(smBody), log);
+        smResult = smResp != null ? smResp.toString() : "{}";
+        boolean smSuccess = smResp != null && smResp.path("success").asBoolean(false);
+        if (smSuccess) {
+            trace(log, "SM SD POST /registrations OK");
+        } else {
+            String smMsg = smResp != null ? smResp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
+            // Idempotency: nếu registration đã tồn tại thì bỏ qua insert, tiếp tục BMS/approve
+            if (smMsg != null && (smMsg.contains("đã tồn tại") || smMsg.contains("already exist"))) {
+                trace(log, "SM SD đã tồn tại refCode " + refCode + " — bỏ qua insert, tiếp tục bước BMS");
+                smResult = "sm-skip-already-exists: " + smMsg;
             } else {
-                String smMsg = smResp != null ? smResp.path("error").path("message").asText("?") : "?";
-                trace(log, "SM SD POST /registrations NOTOK: " + smMsg + " — tiếp tục BMS");
-                smResult = "sm-failed: " + smMsg;
+                trace(log, "SM SD NOTOK: " + smMsg);
+                throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
             }
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM SD POST lỗi: " + m.substring(0, Math.min(250, m.length())) + " — tiếp tục BMS");
-            smResult = "sm-exception: " + m.substring(0, Math.min(250, m.length()));
         }
 
         // ── Step 2: BMS v2 — POST /registration/{registrationId} ─────────────────
