@@ -98,9 +98,30 @@ public class StageAdvanceGenerator implements Generator {
                 .connectTimeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .build();
 
+        // GET /stages → parse body + extract X-Flow-Token từ response header
+        // (BMS frontend lưu token này vào Map, gửi kèm mỗi POST change)
         String stagesUrl = baseUrl + "/opportunities/" + opportunityId + "/stages";
-        trace(log, "GET " + stagesUrl);
-        JsonNode stagesResponse = send(client, "GET", stagesUrl, bearerToken, null, log);
+        trace(log, "GET " + stagesUrl + " (lấy X-Flow-Token)");
+        HttpRequest stagesReq = HttpRequest.newBuilder()
+                .uri(URI.create(stagesUrl))
+                .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Authorization", "Bearer " + bearerToken)
+                .header("Origin", "https://ftms-stag.fpt.net")
+                .header("Referer", "https://ftms-stag.fpt.net/bmsv2/opportunity/detail/" + opportunityId)
+                .GET().build();
+        HttpResponse<String> stagesRaw;
+        try {
+            stagesRaw = client.send(stagesReq, HttpResponse.BodyHandlers.ofString());
+        } catch (Exception e) {
+            throw new GeneratorException("Could not reach " + stagesUrl, HttpStatus.BAD_GATEWAY, e);
+        }
+        trace(log, "GET stages -> HTTP " + stagesRaw.statusCode());
+        String flowToken = stagesRaw.headers().firstValue("x-flow-token")
+                .or(() -> stagesRaw.headers().firstValue("X-Flow-Token"))
+                .orElse(null);
+        trace(log, "X-Flow-Token: " + (flowToken != null ? flowToken : "(không có)"));
+        JsonNode stagesResponse = parseQuietly(stagesRaw.body());
 
         JsonNode items = stagesResponse.path("data").path("items");
         if (!items.isArray() || items.isEmpty()) {
@@ -129,8 +150,14 @@ public class StageAdvanceGenerator implements Generator {
                     .build();
         }
 
+        // Stage cuối ("Kết thúc") không thể chuyển bằng /stages/{id}/change
+        // (BMS trả STAGE_FINISH_NOT_ALLOWED) — phải dùng API "Kết thúc cơ hội" riêng.
+        int lastAdvanceable = items.size() - 1;
+        JsonNode lastStage = items.get(items.size() - 1);
+        String lastStageName = lastStage.path("stageName").asText("Kết thúc");
+
         List<Map<String, Object>> advanced = new ArrayList<>();
-        for (int i = currentIndex + 1; i < items.size(); i++) {
+        for (int i = currentIndex + 1; i < lastAdvanceable; i++) {
             JsonNode target = items.get(i);
             long targetId = target.path("id").asLong();
             String stageName = target.path("stageName").asText(null);
@@ -147,7 +174,7 @@ public class StageAdvanceGenerator implements Generator {
 
             String changeUrl = baseUrl + "/opportunities/" + opportunityId + "/stages/" + targetId + "/change";
             trace(log, "POST " + changeUrl + " (-> " + stageName + ")");
-            send(client, "POST", changeUrl, bearerToken, toJson(payload), log);
+            send(client, "POST", changeUrl, bearerToken, toJson(payload), flowToken, log);
 
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("stageId", target.path("stageId").asInt());
@@ -160,17 +187,27 @@ public class StageAdvanceGenerator implements Generator {
                 .put("opportunityId", opportunityId)
                 .put("stagesAdvanced", advanced.size())
                 .put("stages", advanced)
+                .put("skippedLastStage", lastStageName + " — dùng chức năng 'Kết thúc cơ hội' trên BMS để chuyển giai đoạn này")
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
                 .build();
     }
 
     private JsonNode send(HttpClient client, String method, String url, String bearerToken, String body, List<String> log) {
+        return send(client, method, url, bearerToken, body, null, log);
+    }
+
+    private JsonNode send(HttpClient client, String method, String url, String bearerToken, String body, String flowToken, List<String> log) {
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .header("Accept", "application/json, text/plain, */*")
-                .header("Authorization", "Bearer " + bearerToken);
+                .header("Authorization", "Bearer " + bearerToken)
+                .header("Origin", "https://ftms-stag.fpt.net")
+                .header("Referer", "https://ftms-stag.fpt.net/bmsv2/");
+        if (flowToken != null) {
+            builder.header("X-Flow-Token", flowToken);
+        }
         if (body != null) {
             builder.header("Content-Type", "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofString(body));

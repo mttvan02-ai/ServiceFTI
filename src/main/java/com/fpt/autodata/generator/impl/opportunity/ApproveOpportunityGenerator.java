@@ -109,6 +109,8 @@ public class ApproveOpportunityGenerator implements Generator {
                 .header("Accept", "application/json, text/plain, */*")
                 .header("Authorization", "Bearer " + bearerToken)
                 .header("Content-Type", "application/json")
+                .header("Origin", "https://ftms-stag.fpt.net")
+                .header("Referer", "https://ftms-stag.fpt.net/bmsv2/")
                 .method("PUT", HttpRequest.BodyPublishers.ofString(body))
                 .build();
 

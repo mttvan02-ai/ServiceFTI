@@ -151,7 +151,9 @@ public class EvaluateOpportunityGenerator implements Generator {
                 .uri(URI.create(url))
                 .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .header("Accept", "application/json, text/plain, */*")
-                .header("Authorization", "Bearer " + token);
+                .header("Authorization", "Bearer " + token)
+                .header("Origin", "https://ftms-stag.fpt.net")
+                .header("Referer", "https://ftms-stag.fpt.net/new-bms/");
         if (body != null) {
             builder.header("Content-Type", "application/json")
                    .method(method, HttpRequest.BodyPublishers.ofString(body));

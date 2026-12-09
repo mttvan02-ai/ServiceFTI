@@ -60,20 +60,19 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
                 ParamSpec.number("months").label("Số tháng sử dụng").defaultValue(1),
                 ParamSpec.number("vat").label("VAT (%)").defaultValue(10),
                 ParamSpec.number("isAddOn").label("Gói add-on? (0/1)").defaultValue(0),
-                ParamSpec.number("licenseSize").label("License size").defaultValue(1),
-                ParamSpec.text("company").label("Company").defaultValue("QC"),
-                ParamSpec.text("userName").label("User name").defaultValue("qcuser"),
-                ParamSpec.text("broadcastLimit").label("Broadcast limit").defaultValue("0"),
+                ParamSpec.number("licenseSize").label("License size").defaultValue(0),
+                ParamSpec.number("isLadderPrice").label("Ladder price? (0/1) — lấy từ pack").defaultValue(0),
+                ParamSpec.number("prepaidMonth").label("Prepaid month — lấy từ pack").defaultValue(0),
+                ParamSpec.text("broadcastLimit").label("Broadcast limit (số đường thoại)").defaultValue("500000"),
                 ParamSpec.text("doNotCall").label("Do not call").defaultValue("2"),
                 ParamSpec.text("portal").label("Portal").defaultValue("https://autocall.oncallcx.vn/"),
-                ParamSpec.password("password").label("Password").defaultValue(""),
                 ParamSpec.number("locationId").label("Tỉnh/Thành (locationId)").defaultValue(8),
                 ParamSpec.text("billingName").label("Tên liên hệ thanh toán").defaultValue("qc"),
-                ParamSpec.text("billingEmail").label("Email thanh toán").required().placeholder("vanmtt3@fpt.com"),
+                ParamSpec.text("billingEmail").label("Email thanh toán").defaultValue("qc@fpt.com"),
                 ParamSpec.text("billingPhone").label("SĐT thanh toán").defaultValue("0345844589"),
                 ParamSpec.number("districtId").label("District ID").defaultValue(1000009712),
                 ParamSpec.text("techName").label("Tên liên hệ kỹ thuật").defaultValue("qc"),
-                ParamSpec.text("techEmail").label("Email kỹ thuật").required().placeholder("vanmtt3@fpt.com"),
+                ParamSpec.text("techEmail").label("Email kỹ thuật").defaultValue("qc@fpt.com"),
                 ParamSpec.text("techPhone").label("SĐT kỹ thuật").defaultValue("0345855458"),
                 ParamSpec.number("feeContract").label("Cước trả một lần (VNĐ)").defaultValue(0),
                 ParamSpec.number("monthlyFeeContract").label("Cước tháng (VNĐ)").defaultValue(0),
@@ -105,21 +104,20 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         int    qty         = (int) Params.optInt(p, "qty", 1);
         int    months      = (int) Params.optInt(p, "months", 1);
         int    vat         = (int) Params.optInt(p, "vat", 10);
-        int    isAddOn     = (int) Params.optInt(p, "isAddOn", 0);
-        int    licenseSize = (int) Params.optInt(p, "licenseSize", 1);
-        String company        = Params.optString(p, "company", "QC");
-        String userName       = Params.optString(p, "userName", "qcuser");
-        String broadcastLimit = Params.optString(p, "broadcastLimit", "0");
+        int    isAddOn      = (int) Params.optInt(p, "isAddOn", 0);
+        int    licenseSize  = (int) Params.optInt(p, "licenseSize", 0);
+        int    isLadderPrice = (int) Params.optInt(p, "isLadderPrice", 0);
+        int    prepaidMonth = (int) Params.optInt(p, "prepaidMonth", 0);
+        String broadcastLimit = Params.optString(p, "broadcastLimit", "500000");
         String doNotCall      = Params.optString(p, "doNotCall", "2");
         String portal         = Params.optString(p, "portal", "https://autocall.oncallcx.vn/");
-        String password       = Params.optString(p, "password", "");
         int    locationId   = (int) Params.optInt(p, "locationId", 8);
         String billingName  = Params.optString(p, "billingName", "qc");
-        String billingEmail = Params.requireString(p, "billingEmail");
+        String billingEmail = Params.optString(p, "billingEmail", "qc@fpt.com");
         String billingPhone = Params.optString(p, "billingPhone", "0345844589");
         long   districtId   = Params.optInt(p, "districtId", 1000009712);
         String techName     = Params.optString(p, "techName", "qc");
-        String techEmail    = Params.requireString(p, "techEmail");
+        String techEmail    = Params.optString(p, "techEmail", "qc@fpt.com");
         String techPhone    = Params.optString(p, "techPhone", "0345855458");
         long   feeContract       = Params.optInt(p, "feeContract", 0);
         long   monthlyFee        = Params.optInt(p, "monthlyFeeContract", 0);
@@ -144,13 +142,11 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         smReg.put("totalMoneyProduct", 0); smReg.put("vat", vat); smReg.putNull("description");
         smReg.put("isTrialContract", 0); smReg.put("createUser", saleUsername); smReg.put("requestType", 1);
 
+        // serviceInfor.dataValue — chỉ 3 fields (confirmed live 2026-12-03 CH00086839_101123)
         ObjectNode dataValue = MAPPER.createObjectNode();
-        dataValue.put("company", company);
-        dataValue.put("userName", userName);
-        dataValue.put("broadcastLimit", broadcastLimit);
-        dataValue.put("doNotCall", doNotCall);
         dataValue.put("portal", portal);
-        dataValue.put("password", password);
+        dataValue.put("doNotCall", doNotCall);
+        dataValue.put("broadcastLimit", broadcastLimit);
         ObjectNode serviceInfor = MAPPER.createObjectNode();
         serviceInfor.put("id", 0); serviceInfor.set("dataValue", dataValue);
 
@@ -163,9 +159,11 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         dd.put("address", ""); dd.put("addressFull", ""); dd.put("provinceName", ""); dd.put("districtName", ""); dd.put("wardName", "");
         dd.put("contactName", ""); dd.put("contactPhone", ""); dd.put("contactEmail", "");
         dd.put("status", 0); dd.put("name", packName); dd.put("packageServiceDetail", "");
-        dd.put("licenseSize", licenseSize); dd.put("isLadderPrice", 1); dd.put("isManualAmount", false);
-        dd.put("monthUse", months); dd.put("intoMoney", totalMoney); dd.put("monthUser", months);
-        dd.put("isAddOn", isAddOn); dd.put("isTrial", 0); dd.put("prepaidMonth", 0);
+        dd.put("licenseSize", licenseSize); dd.put("isLadderPrice", isLadderPrice); dd.put("isManualAmount", false);
+        dd.put("monthUse", months);
+        if (isLadderPrice == 1) dd.putNull("intoMoney"); else dd.put("intoMoney", totalMoney);
+        dd.put("monthUser", months);
+        dd.put("isAddOn", isAddOn); dd.put("isTrial", 0); dd.put("prepaidMonth", prepaidMonth);
         ObjectNode ddw = MAPPER.createObjectNode();
         ddw.set("dataDetail", dd); ddw.set("serviceDetails", MAPPER.createArrayNode());
 
@@ -177,16 +175,26 @@ public class InsertSmAutocallRegistrationGenerator implements Generator {
         String smUrl = SM_SD_BASE + "/registrations";
         String smResult;
         trace(log, "POST " + smUrl + " svcGroup=13000 svcType=13009 refCode=" + refCode + " packId=" + packId);
-        try {
-            JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
-            smResult = smResp != null ? smResp.toString() : "{}";
-            boolean ok = smResp != null && smResp.path("success").asBoolean(false);
-            if (ok) { trace(log, "SM SD POST OK"); }
-            else { String msg = smResp != null ? smResp.path("error").path("message").asText("?") : "?"; trace(log, "SM SD NOTOK: " + msg); smResult = "sm-failed: " + msg; }
-        } catch (GeneratorException e) {
-            String m = e.getMessage() != null ? e.getMessage() : "?";
-            trace(log, "SM lỗi: " + m.substring(0, Math.min(250, m.length())));
-            smResult = "sm-exception: " + m.substring(0, Math.min(250, m.length()));
+        JsonNode smResp = postJson(client, smUrl, smToken, toJson(smBody), log);
+        smResult = smResp != null ? smResp.toString() : "{}";
+        boolean smOk = smResp != null && smResp.path("success").asBoolean(false);
+        if (smOk) {
+            trace(log, "SM SD POST OK");
+        } else {
+            String smMsg = smResp != null ? smResp.path("error").path("message").asText("SM trả success=false") : "SM trả response rỗng";
+            if (smMsg != null && (smMsg.contains("đã tồn tại") || smMsg.contains("already exist"))) {
+
+                trace(log, "SM đã tồn tại refCode — bỏ qua insert, tiếp tục bước BMS: " + smMsg);
+
+                smResult = "sm-skip-already-exists: " + smMsg;
+
+            } else {
+
+                trace(log, "SM SD NOTOK: " + smMsg);
+
+                throw new GeneratorException("SM POST /registrations thất bại — dataDetails sẽ không được lưu. Lỗi: " + smMsg);
+
+            }
         }
 
         long contractValue = feeContract + monthlyFee;
