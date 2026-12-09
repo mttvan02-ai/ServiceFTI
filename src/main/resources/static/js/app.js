@@ -155,11 +155,18 @@
       return { token: cached.token, cached: true };
     }
     tokenCache.delete(email); // invalidate trước khi lấy mới
-    const resp = await api.generate('auth.get-token-api', { username: email, password: DEFAULT_OTP_PASSWORD });
-    const token = resp.result.data.accessToken;
-    tokenCache.set(email, { token, fetchedAt: Date.now() });
-    return { token, cached: false };
+    // gộp các yêu cầu đồng thời cùng tài khoản (đăng nhập Selenium ~10–16s, không chạy trùng)
+    if (!forceRefresh && tokenInflight.has(email)) return tokenInflight.get(email);
+    const p = (async () => {
+      const resp = await api.generate('auth.get-token-api', { username: email, password: DEFAULT_OTP_PASSWORD });
+      const token = resp.result.data.accessToken;
+      tokenCache.set(email, { token, fetchedAt: Date.now() });
+      return { token, cached: false };
+    })().finally(() => tokenInflight.delete(email));
+    tokenInflight.set(email, p);
+    return p;
   }
+  const tokenInflight = new Map();
 
   // Separate cache — the CM app issues a completely different JWT (extra
   // TICKET/DVC/DPC claims) via auth.get-cm-token, not interchangeable with
@@ -410,7 +417,9 @@
     wrapper.appendChild(mountIvoiceCard({ pageKind: 'll' }));
     llHost.appendChild(wrapper);
     // Công cụ dò API LL (ll.api-probe...) — render generic bên dưới card chính.
-    const llGens = state.generators.filter((g) => g.category === 'LL');
+    // User chốt 2026-12-04: tạm ẩn cho người dùng đỡ rối; dev mở lại bằng /ll?tools=1.
+    const showLlTools = new URLSearchParams(location.search).get('tools') === '1';
+    const llGens = showLlTools ? state.generators.filter((g) => g.category === 'LL') : [];
     if (llGens.length) {
       const tools = document.createElement('div');
       tools.className = 'master-grid';
@@ -418,6 +427,1072 @@
       llGens.forEach((g) => tools.appendChild(UI.renderCard(g, handlers)));
       llHost.appendChild(tools);
     }
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────────────────────────
+  // Trang IDC (#idc-page-host) — nhóm "Trung tâm dữ liệu" (serviceGroup 8000). Làm trước Colocation (8002).
+  //   Chỉ có bước tạo YCHD/PL (cơ hội tạo/duyệt/chuyển giai đoạn làm trước): "Thêm chi tiết" (form tool IDC V3/BMS/Add Type=TK, lấy Location/Data Center qua API IDC)
+  //           → gửi YC tạo HĐ/PL (BMS) → BGĐ duyệt → CM tạo HĐ/PL (giống Bước 4 của LL).
+  // Luồng + API đã chạy thật 2026-12-09 (CH00087015 → HNDC01149 / HNDC01149-001), xem memory/api-contracts.md §IDC.
+  // ───────────────────────────────────────────────────────────────────────────────────────────────
+  const IDC_GROUP = '8000';
+  const IDC_COLOCATION = '8002';
+  const IDC_SERVICE_OPTIONS = [['8002', 'Colocation'], ['8001', 'Dedicated'], ['8003', 'Rack'], ['8004', 'X-Connect'], ['8005', 'CDN']];
+  const IDC_DEDICATED = '8001';
+  const IDC_SUPPORTED = new Set([IDC_COLOCATION, IDC_DEDICATED]);
+  const idcTokenCache = new Map(); // email -> { token, fetchedAt }
+  // Backend giữ 1 TGT duy nhất → các lần đăng nhập IDC chồng nhau làm mất ticket ("Không lấy được CAS ticket cho IDC").
+  // Nên: gộp các yêu cầu cùng tài khoản đang chạy (in-flight) và xếp hàng lần lượt giữa các tài khoản.
+  const idcTokenInflight = new Map(); // email -> Promise<token>
+  let idcTokenQueue = Promise.resolve();
+  function getCachedOrFreshIdcToken(email) {
+    const cached = idcTokenCache.get(email);
+    if (cached && (Date.now() - cached.fetchedAt) < TOKEN_CACHE_TTL_MS) return Promise.resolve(cached.token);
+    if (idcTokenInflight.has(email)) return idcTokenInflight.get(email);
+    const job = idcTokenQueue.catch(() => {}).then(async () => {
+      // IDC SSO dùng TGT của phiên BMS → seed TGT trước, rồi lấy token IDC; thử lại khi CAS chưa sẵn sàng.
+      try { await getCachedOrFreshToken(email, { forceRefresh: true }); } catch { /* thử tiếp bên dưới */ }
+      let resp;
+      for (let attempt = 1; ; attempt++) {
+        try { resp = await api.generate('auth.get-idc-token-api', { username: email, password: DEFAULT_OTP_PASSWORD }); break; }
+        catch (e) {
+          if (attempt >= 4) throw e;
+          await new Promise((r) => setTimeout(r, 2000));
+          try { await getCachedOrFreshToken(email, { forceRefresh: true }); } catch { /* thử tiếp */ }
+        }
+      }
+      const token = resp.result.data.accessToken;
+      idcTokenCache.set(email, { token, fetchedAt: Date.now() });
+      return token;
+    }).finally(() => { idcTokenInflight.delete(email); });
+    idcTokenQueue = job;
+    idcTokenInflight.set(email, job);
+    return job;
+  }
+
+  function renderIdcPage() {
+    const host = document.getElementById('idc-page-host');
+    if (!host || host.childElementCount > 0) return;
+    const field = (labelText, input, hint) => UI.h('label', { class: 'd-block' },
+      UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, labelText), hint ? UI.h('span', { class: 'hint' }, hint) : null),
+      input);
+    const opt = (v, label) => UI.h('option', { value: String(v) }, label);
+    const inp = (value, extra) => UI.h('input', { class: 'app-input', type: 'text', value: value == null ? '' : String(value), ...(extra || {}) });
+    const num = (value, extra) => UI.h('input', { class: 'app-input', type: 'number', value: String(value), ...(extra || {}) });
+    const sel = (opts, value) => { const s = UI.h('select', { class: 'app-select' }, ...opts.map(([v, l]) => opt(v, l))); if (value != null) s.value = String(value); return s; };
+    const fmtVnd = (n) => Number(n || 0).toLocaleString('vi-VN');
+    const lineOf = (box) => (msg, isErr) => box.appendChild(UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, msg));
+    const today = new Date();
+    const iso = (d) => d.toISOString().slice(0, 10);
+    const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+
+    const s1 = { sale: { value: 'thitlh' } }; // sale mặc định khi chưa tra cứu cơ hội (tạo cơ hội làm tay trên BMS)
+
+    // ═════════════ BƯỚC 2 — TẠO YCHD/PL ═════════════
+    // Bảng dòng RAM / HDD của Dedicated: mỗi dòng name*, storgageCapacity*, unit* (B/KB/MB/GB/TB), quantity* — type 1 = RAM, 2 = HDD.
+    const SPEC_UNITS = [['1', 'B'], ['2', 'KB'], ['3', 'MB'], ['4', 'GB'], ['5', 'TB']];
+    const specRows = (type, label) => {
+      const box = UI.h('div', null);
+      const rows = [];
+      const api_ = {
+        el: box, type,
+        add(r0) {
+          const r = r0 || {};
+          const unitIdx = SPEC_UNITS.find(([, l]) => l === r.unit);
+          const row = {
+            id: r.id ?? 0,
+            name: inp(r.name ?? ''), cap: num(r.storgageCapacity ?? 1, { min: 1 }),
+            unit: sel(SPEC_UNITS, unitIdx ? unitIdx[0] : '4'), qty: num(r.quantity ?? 1, { min: 1, max: 99999 }),
+          };
+          const del = UI.h('button', { class: 'btn-generate', type: 'button', style: 'padding:4px 10px', onclick: () => { rows.splice(rows.indexOf(row), 1); row.el.remove(); } }, '✕');
+          row.el = UI.h('div', { class: 'field-grid', style: 'grid-template-columns:2fr 1fr 1fr 1fr auto;align-items:end;margin-bottom:6px' },
+            field(label + ' *', row.name), field('Dung lượng *', row.cap), field('Đơn vị *', row.unit), field('Số lượng *', row.qty), del);
+          rows.push(row); box.appendChild(row.el);
+        },
+        clear() { rows.splice(0).forEach((x) => x.el.remove()); },
+        get() {
+          return rows.map((x) => ({ id: x.id, name: x.name.value.trim(), storgageCapacity: Number(x.cap.value), unit: SPEC_UNITS.find(([v]) => v === x.unit.value)[1], quantity: Number(x.qty.value), type }));
+        },
+        valid() { return rows.every((x) => x.name.value.trim() && Number(x.cap.value) >= 1 && Number(x.qty.value) >= 1); },
+      };
+      return api_;
+    };
+    const s2 = {
+      opp: inp('', { placeholder: 'CH00087015' }),
+      service: UI.h('select', { class: 'app-select' }, opt('', '— nhập Mã cơ hội để tải dịch vụ —')),
+      // "Thêm chi tiết" — form tool IDC (bms-deployment-colocation)
+      location: UI.h('select', { class: 'app-select' }, opt('', '⏳ Đang tải…')),
+      dataCenter: UI.h('select', { class: 'app-select' }, opt('', '— chọn Location —')),
+      contactName: inp('QC Test'), contactPhone: inp('0912345678'), contactEmail: inp('qctest@fpt.com'),
+      deviceSize: num(2, { min: 1, max: 47 }), ipNumber: num(1, { min: 0, max: 99999 }),
+      bandwidthLocal: inp('100Mbps'), bandwidthInter: inp('10Mbps'), netWorkSocket: inp('1'), internetCable: inp('1'),
+      firewallAdd: sel([['1', 'Không'], ['2', 'Có']], '1'), cpanelAdd: sel([['1', 'Không'], ['2', 'Có']], '1'),
+      ipNotFree: inp('10.0.0.0'), ipFree: inp('10.0.1.0'), osAdd: inp('Ubuntu 22.04'),
+      firstPositionU: num(1, { min: 1, max: 47 }),
+      fromDate: inp(iso(today), { type: 'date' }), toDate: inp(iso(plusDays(365)), { type: 'date' }),
+      brandName: inp('Dell'), cpu: inp('Intel Xeon Silver 4210'),
+      ipAddress: inp('10.0.0.1'), description: inp('QC test colocation'), qty: num(1, { min: 1, max: 1000 }),
+      // Điều khoản HĐ/PL — mặc định như Bước 4 của LL
+      typeContract: sel([['1', 'Hợp đồng dịch vụ'], ['3', 'Hợp đồng hợp tác']], '1'),
+      payMethod: sel([['2', 'Trả sau'], ['1', 'Trả trước']], '2'),
+      legal: sel([['4', 'Chi nhánh Công ty TNHH MTV Viễn thông quốc tế FPT'], ['8', 'Công ty TNHH MTV Viễn thông quốc tế FPT']], '4'),
+      months: num(1, { min: 1 }), acceptance: num(30, { min: 1 }),
+      initial: num(1000000, { min: 0 }), monthly: num(2000000, { min: 0 }),
+      auto: UI.h('input', { type: 'checkbox', checked: true }),
+      bgd: inp('DuyVM4', { style: 'max-width:180px;display:inline-block' }),
+      cm: inp('demstaff.am', { style: 'max-width:180px;display:inline-block' }),
+    };
+    const s2Status = UI.h('div', { class: 'autoflow-status' });
+    const s2Line = lineOf(s2Status);
+    const s2Info = UI.h('div', { class: 'hint', style: 'display:block;font-size:12px;color:var(--ink-300);margin-top:4px' }, '');
+    const s2Total = UI.h('div', { class: 'hint', style: 'display:block;font-size:12px;color:var(--ink-300);margin-top:4px' }, '');
+    const s2Services = new Map(); // value → { serviceType, name, registrationId }
+    let s2Sale = null; // email sale tạo cơ hội
+    let s2Locs = []; // danh sách Location (có description) để dựng địa chỉ thu cước mặc định
+
+    // --- cụm liên hệ thu cước / kỹ thuật (thêm nhiều cụm — giống Bước 4 của LL) ---
+    let s2ContactTouched = false; // user đã sửa tay → ngừng tự điền theo "Người liên hệ"
+    function s2ClusterGroup(fields) {
+      const el = UI.h('div', null);
+      const items = [];
+      function add(vals) {
+        const inputs = {};
+        const grid = UI.h('div', { class: 'field-grid' });
+        fields.forEach(([key, label]) => {
+          inputs[key] = UI.h('input', { class: 'app-input', type: 'text', value: (vals && vals[key]) || '', placeholder: label });
+          inputs[key].addEventListener('input', () => { s2ContactTouched = true; });
+          grid.appendChild(field(label, inputs[key]));
+        });
+        const box = UI.h('div', { class: 'll-panel' });
+        const rm = UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => {
+          if (items.length <= 1) return;
+          items.splice(items.findIndex((x) => x.box === box), 1); box.remove(); s2ContactTouched = true;
+        } }, '− Xoá cụm');
+        box.appendChild(grid); box.appendChild(UI.h('div', { class: 'll-panel-head' }, UI.h('span', null, ''), rm));
+        items.push({ box, inputs }); el.appendChild(box);
+      }
+      return {
+        el, add,
+        reset(list) { items.length = 0; el.innerHTML = ''; (list && list.length ? list : [{}]).forEach(add); },
+        values() { return items.map((x) => Object.fromEntries(Object.entries(x.inputs).map(([k, v]) => [k, v.value.trim()]))); },
+      };
+    }
+    const s2BillingGrp = s2ClusterGroup([['contactName', 'Tên'], ['contactPhone', 'SĐT'], ['contactEmail', 'Email'], ['address', 'Địa chỉ']]);
+    const s2TechGrp = s2ClusterGroup([['name', 'Tên'], ['phone', 'SĐT'], ['email', 'Email']]);
+    // Mặc định như LL: liên hệ thu cước + kỹ thuật = người liên hệ triển khai; địa chỉ thu cước = 1 địa chỉ thường.
+    function s2SyncContacts(force) {
+      if (s2ContactTouched && !force) return;
+      const addr = '123 Nguyễn Văn Linh, Quận 7, TP Hồ Chí Minh'; // địa chỉ thu cước thường, không liên quan Data Center
+      const c = { name: s2.contactName.value.trim(), phone: s2.contactPhone.value.trim(), email: s2.contactEmail.value.trim() };
+      s2BillingGrp.reset([{ contactName: c.name, contactPhone: c.phone, contactEmail: c.email, address: addr }]);
+      s2TechGrp.reset([c]);
+      s2ContactTouched = false;
+    }
+    [s2.contactName, s2.contactPhone, s2.contactEmail].forEach((e) => e.addEventListener('input', () => s2SyncContacts()));
+
+    // --- Location / Data Center (API IDC: api/master-data/noc/locations, data-centers?locationId=) ---
+    const idcGet = async (path) => {
+      const token = await getCachedOrFreshIdcToken(s2Sale || toLoginEmail(s1.sale.value.trim()));
+      return (await api.generate('idc.api-get', { idcToken: token, path })).result.data.data || [];
+    };
+    async function s2LoadLocations() {
+      try {
+        const list = await idcGet('api/master-data/noc/locations');
+        s2.location.innerHTML = '';
+        s2Locs = list;
+        list.forEach((l) => s2.location.appendChild(opt(l.id, l.name)));
+        if (list.length) { s2.location.value = String(list[0].id); await s2LoadDataCenters(); }
+      } catch (e) { s2.location.innerHTML = ''; s2.location.appendChild(opt('', '✗ Tải Location lỗi: ' + (e.message || e))); }
+    }
+    async function s2LoadDataCenters() {
+      s2.dataCenter.innerHTML = ''; s2.dataCenter.appendChild(opt('', '⏳ Đang tải…'));
+      try {
+        const list = await idcGet('api/master-data/noc/data-centers?locationId=' + encodeURIComponent(s2.location.value));
+        s2.dataCenter.innerHTML = '';
+        list.forEach((d) => s2.dataCenter.appendChild(opt(d.id, d.name)));
+        if (!list.length) s2.dataCenter.appendChild(opt('', '— Location này không có Data Center —'));
+      } catch (e) { s2.dataCenter.innerHTML = ''; s2.dataCenter.appendChild(opt('', '✗ Tải Data Center lỗi')); }
+    }
+    s2.location.addEventListener('change', s2LoadDataCenters);
+    let s2LocLoaded = false;
+    s2SyncContacts(true);
+
+    // --- tra cứu cơ hội → dịch vụ Trung tâm dữ liệu chưa tạo HĐ/PL ---
+    const s2OppStatus = UI.h('span', { class: 'hint' }, 'tự động lấy khi rời khỏi ô Mã cơ hội');
+    async function s2LookupOpp() {
+      const code = s2.opp.value.trim().toUpperCase();
+      s2Services.clear(); s2.service.innerHTML = '';
+      if (!code) { s2.service.appendChild(opt('', '— nhập Mã cơ hội để tải dịch vụ —')); return; }
+      s2.service.appendChild(opt('', '⏳ Đang tải…'));
+      if (d3.opp.value.trim().toUpperCase() !== code) { d3.opp.value = code; d3LoadList(); } // Bước 2 tải mã yêu cầu song song, không chờ tra cứu Bước 1
+      try {
+        const { token } = await getCachedOrFreshToken(toLoginEmail('chuyennt5'));
+        // ivoice.lookup-opportunity KHÔNG trả trạng thái HĐ/PL → đọc thẳng GET opportunities/{code} (song song, cùng token tra cứu — không chờ đăng nhập Sale):
+        // dịch vụ đã tạo YCHD/PL (BMS gắn bgdApprovalStatus / cmApprovalStatus / regCode / contractNo, kể cả "Chờ BGĐ duyệt") thì không load lại.
+        const [lk, opp] = await Promise.all([
+          api.generate('ivoice.lookup-opportunity', { bearerToken: token, opportunityCode: code, requireRegistration: false }),
+          api.proxy(`opportunities/${encodeURIComponent(code)}`, token),
+        ]);
+        const r = lk.result.data;
+        s2Sale = toLoginEmail(String(r.saleEmail || r.saleName || s1.sale.value).split('@')[0].toLowerCase());
+        const created = new Set();
+        getCachedOrFreshToken(s2Sale).catch(() => {}); // làm nóng token Sale ở nền cho bước Gửi
+        ((opp?.data || opp)?.services || []).forEach((x) => {
+          if (x.bgdApprovalStatus != null || x.cmApprovalStatus != null || x.regCode || x.contractNo) created.add(String(x.serviceType));
+        });
+        const list = (r.services || []).filter((x) => String(x.serviceGroup) === IDC_GROUP && x.registrationId);
+        s2.service.innerHTML = '';
+        list.forEach((x) => {
+          if (created.has(String(x.serviceType))) return; // đã tạo YCHD/PL → không load lại
+          const v = 's-' + x.serviceType;
+          s2Services.set(v, { serviceType: x.serviceType, name: x.serviceTypeName || ('Dịch vụ ' + x.serviceType), registrationId: x.registrationId });
+          s2.service.appendChild(opt(v, `${x.serviceTypeName || x.serviceType}` + (IDC_SUPPORTED.has(String(x.serviceType)) ? '' : ' — chưa hỗ trợ')));
+        });
+        if (!s2Services.size) s2.service.appendChild(opt('', '— cơ hội không có dịch vụ Trung tâm dữ liệu nào chưa tạo HĐ/PL —'));
+        s2.service.dispatchEvent(new Event('change'));
+        s2OppStatus.textContent = `✓ KH ${r.customerId} · Sale ${s2Sale} · ${s2Services.size} dịch vụ Trung tâm dữ liệu chưa tạo HĐ/PL`;
+        s2Info.textContent = '';
+        if (!s2LocLoaded) { s2LocLoaded = true; s2LoadLocations(); }
+      } catch (e) { s2.service.innerHTML = ''; s2.service.appendChild(opt('', '✗ Tra cứu lỗi')); s2OppStatus.textContent = '✗ ' + (e.message || e); }
+    }
+    s2.opp.addEventListener('change', s2LookupOpp);
+    getCachedOrFreshToken(toLoginEmail('chuyennt5')).catch(() => {}); // làm nóng token tra cứu ngay khi mở trang
+    const s2UpdateTotal = () => { s2Total.textContent = `Giá trị HĐ/PL (contractValue) = ${fmtVnd(Number(s2.initial.value || 0) + Number(s2.monthly.value || 0))} VND`; };
+    [s2.initial, s2.monthly].forEach((e) => e.addEventListener('input', s2UpdateTotal)); s2UpdateTotal();
+    const s2PayLabels = { monthly: UI.h('span', { class: 'lbl' }, 'Cước tháng (tổng)'), months: UI.h('span', { class: 'lbl' }, 'Số tháng sử dụng') };
+    s2.payMethod.addEventListener('change', () => {
+      const pre = s2.payMethod.value === '1';
+      s2PayLabels.monthly.textContent = pre ? 'Cước trả trước (tổng)' : 'Cước tháng (tổng)';
+      s2PayLabels.months.textContent = pre ? 'Số tháng trả trước' : 'Số tháng sử dụng';
+    });
+
+    const s2Submit = UI.h('button', { class: 'btn-generate', type: 'button', onclick: async () => {
+      s2Status.innerHTML = '';
+      const code = s2.opp.value.trim().toUpperCase();
+      const svc = s2Services.get(s2.service.value);
+      if (!svc) { s2Line('✗ Nhập Mã cơ hội và chọn dịch vụ.', true); return; }
+      if (!IDC_SUPPORTED.has(String(svc.serviceType))) { s2Line('✗ Dịch vụ này chưa hỗ trợ — hiện chỉ làm Colocation và Dedicated.', true); return; }
+      const isDed = String(svc.serviceType) === IDC_DEDICATED;
+      if (isDed && (!s2Ram.valid() || !s2Hdd.valid())) { s2Line('✗ Dòng RAM/HDD cần đủ Tên, Dung lượng, Số lượng.', true); return; }
+      if (!s2.location.value || !s2.dataCenter.value) { s2Line('✗ Chọn Location và Data Center.', true); return; }
+      if (!s2.contactName.value.trim() || !s2.contactPhone.value.trim() || !s2.contactEmail.value.trim() || !s2.osAdd.value.trim() || !s2.ipAddress.value.trim()) { s2Line('✗ Nhập đủ các trường có dấu * (liên hệ, Thông tin cài đặt ban đầu, IP Address).', true); return; }
+      const fee = Number(s2.initial.value || 0), monthly = Number(s2.monthly.value || 0);
+      if (fee + monthly <= 0) { s2Line('✗ Nhập Cước 1 lần và/hoặc Cước tháng (tổng > 0).', true); return; }
+      if (!(Number(s2.acceptance.value) > 0) || !(Number(s2.months.value) > 0)) { s2Line('✗ Nhập "Thời hạn KH nghiệm thu" và "Số tháng" lớn hơn 0.', true); return; }
+      s2Submit.disabled = true;
+      let step = '';
+      try {
+        const sale = s2Sale || toLoginEmail(s1.sale.value.trim());
+        const { token: bmsToken } = await getCachedOrFreshToken(sale);
+        const idcToken = await getCachedOrFreshIdcToken(sale);
+        // [1/3] Thêm chi tiết (IDC) — bỏ qua nếu registration đã có chi tiết triển khai
+        step = 'detail';
+        const l1 = s2Line('⏳ [1/3] Thêm chi tiết triển khai (IDC)…');
+        const regNow = (await api.proxy(`registration/${svc.registrationId}`, bmsToken));
+        const hasDetail = ((regNow?.data || regNow)?.listDeployAddress || []).length > 0;
+        if (hasDetail) l1.textContent = '✓ [1/3] Registration đã có chi tiết triển khai — bỏ qua';
+        else {
+          const d = (await api.generate('idc.create-deploy', {
+            bmsToken, idcToken, opportunityId: code, registrationId: svc.registrationId, serviceType: svc.serviceType,
+            locationId: Number(s2.location.value), dataCenterId: Number(s2.dataCenter.value),
+            contactName: s2.contactName.value.trim(), contactPhone: s2.contactPhone.value.trim(), contactEmail: s2.contactEmail.value.trim(),
+            deviceSize: Number(s2.deviceSize.value), ipNumber: Number(s2.ipNumber.value), bandwidthLocal: s2.bandwidthLocal.value, bandwidthInter: s2.bandwidthInter.value,
+            netWorkSocket: s2.netWorkSocket.value, internetCable: s2.internetCable.value, firewallAdd: Number(s2.firewallAdd.value), cpanelAdd: Number(s2.cpanelAdd.value),
+            ipNotFree: s2.ipNotFree.value, ipFree: s2.ipFree.value, osAdd: s2.osAdd.value.trim(), firstPositionU: Number(s2.firstPositionU.value),
+            fromDateDevice: s2.fromDate.value, toDateDevice: s2.toDate.value, ipAddress: s2.ipAddress.value.trim(), description: s2.description.value, qty: Number(s2.qty.value),
+            ...(isDed ? { brandName: s2.brandName.value.trim(), cpu: s2.cpu.value.trim(), registeredDevicesJson: JSON.stringify([...s2Ram.get(), ...s2Hdd.get()]) } : {}),
+          })).result.data;
+          l1.textContent = `✓ [1/3] Đã thêm chi tiết triển khai — ${d.location} · ${d.dataCenter} (phiếu IDC #${d.deployId})`;
+        }
+        // [2/3] Gửi YC tạo HĐ/PL
+        step = 'submit';
+        const l2 = s2Line('⏳ [2/3] Gửi Yêu cầu tạo HĐ/PL lên BMS…');
+        const params = {
+          bmsToken, opportunityId: code, registrationId: svc.registrationId, feeContract: fee, monthlyFeeContract: monthly,
+          typeContract: Number(s2.typeContract.value), paymentMethod: Number(s2.payMethod.value), locationId: Number(s2.legal.value),
+          dateContractMonth: Number(s2.months.value), acceptanceDate: Number(s2.acceptance.value), isUpdateTemp: false,
+          billingContactsJson: JSON.stringify(s2BillingGrp.values().filter((c) => Object.values(c).some(Boolean))),
+          techContactsJson: JSON.stringify(s2TechGrp.values().filter((c) => Object.values(c).some(Boolean))),
+        };
+        let r;
+        try { r = (await api.generate('ll.insert-bms-registration', params)).result.data; }
+        catch (e) {
+          if (!String(e.message || e).includes('STAGE_NOTES')) throw e;
+          l2.textContent = '⏳ [2/3] BMS đòi ghi chú các giai đoạn Vòng đời cơ hội → chuyển giai đoạn rồi gửi lại…';
+          await api.generate('opportunity.stage-advance', { bearerToken: bmsToken, opportunityId: code, note: 'Chuyển giai đoạn tự động qua tool' });
+          r = (await api.generate('ll.insert-bms-registration', params)).result.data;
+        }
+        l2.textContent = `✓ [2/3] Đã tạo Yêu cầu HĐ/PL trên BMS — ${r.refCode} · contractValue ${fmtVnd(r.contractValue)} · ${r.status}`;
+        // [3/3] BGĐ + CM
+        if (s2.auto.checked) { step = 'approve'; await s2RunApprove(code); }
+        else s2Line('■ Chưa tick "Tự động duyệt BGĐ + CM" — dừng sau Gửi YC.');
+        d3.opp.value = code; d3LoadList(); // → Bước 2: tự load mã yêu cầu triển khai của cơ hội
+        s2LookupOpp();
+      } catch (err) { s2Line(`✗ Tạo YCHĐ/PL lỗi (${step}): ` + (err.message || err), true); }
+      finally { s2Submit.disabled = false; }
+    } }, 'Tạo yêu cầu HĐ/PL (BMS)');
+
+    async function s2RunApprove(opportunityId) {
+      const bgdEmail = toLoginEmail(s2.bgd.value.trim()), cmEmail = toLoginEmail(s2.cm.value.trim());
+      if (!bgdEmail || !cmEmail) { s2Line('✗ Cần tài khoản BGĐ duyệt và CM duyệt.', true); return; }
+      const bl = s2Line(`⏳ [3/3] BGĐ (${bgdEmail}) duyệt YCHĐ/PL…`);
+      const bgdToken = (await getCachedOrFreshToken(bgdEmail)).token;
+      const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
+      const regCodes = resp.result.data.regCodes || [];
+      bl.textContent = `✓ [3/3] BGĐ duyệt xong — CMR: ${regCodes.join(', ') || '(không có)'}`;
+      if (!regCodes.length) { s2Line('⚠ Không tìm được Mã YC (CMR) nào — dừng ở đây', true); return; }
+      const cl = s2Line(`⏳ Lấy new-CM token (${cmEmail})…`);
+      const cmToken = (await getCachedOrFreshNewCmToken(cmEmail)).token;
+      cl.textContent = `✓ new-CM token OK (${cmEmail})`;
+      let oldCm = null, oldCmTried = false;
+      for (const regCode of regCodes) {
+        const line = s2Line(`⏳ new-CM thực hiện YCHĐ ${regCode} (tạo HĐ/PL — có thể mất >20s)…`);
+        try {
+          const d = (await api.generate('ll.cm-execute', { cmToken, regCode })).result.data;
+          line.textContent = `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
+        } catch (e) { line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (e.message || e); line.classList.add('is-error'); s2Line('→ Duyệt DEM tay trên new-CM rồi chạy lại.'); continue; }
+        if (!oldCmTried) {
+          oldCmTried = true;
+          const ol = s2Line(`⏳ Lấy old-CM token (${cmEmail}) — có thể mất ~45s, đừng tải lại trang…`);
+          try { oldCm = (await getCachedOrFreshCmToken(cmEmail)).token; ol.textContent = '✓ old-CM token OK'; } catch (e) { ol.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (e.message || e); ol.classList.add('is-error'); }
+        }
+        if (oldCm) {
+          const sl = s2Line(`⏳ Sync BMS v2 (old-CM) cho ${regCode}…`);
+          try { const d = (await api.generate('registration.approve-cm', { cmToken: oldCm, regCode })).result.data; sl.textContent = `✓ BMS v2 sync xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`; }
+          catch (e) { sl.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (e.message || e); sl.classList.add('is-error'); }
+        }
+      }
+    }
+
+    // Gom cụm: bấm tiêu đề để xổ xuống / gom lại (giá trị các trường trong cụm vẫn được dùng khi tạo HĐ/PL dù đang gom)
+    const collapsible = (title, kids, open) => {
+      const body = UI.h('div', { style: open ? '' : 'display:none' }, ...kids);
+      const arrow = UI.h('span', {}, open ? '▾' : '▸');
+      const head = UI.h('div', { class: 'll-panel-title', style: 'cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;margin-top:12px' }, arrow, title);
+      head.addEventListener('click', () => { const o = body.style.display === 'none'; body.style.display = o ? '' : 'none'; arrow.textContent = o ? '▾' : '▸'; });
+      return { head, body };
+    };
+    const s2Ram = specRows(1, 'RAM'), s2Hdd = specRows(2, 'HDD');
+    s2Ram.add({ name: 'RAM DDR4 ECC', storgageCapacity: 16, unit: 'GB', quantity: 2 });
+    s2Hdd.add({ name: 'HDD SAS 10K', storgageCapacity: 600, unit: 'GB', quantity: 2 });
+    const s2Ded = UI.h('div', { style: 'display:none' },
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'DEDICATED · CẤU HÌNH MÁY CHỦ'),
+      UI.h('div', { class: 'field-grid' }, field('Brand Name (HP/Dell/Cisco)', s2.brandName), field('CPU', s2.cpu)),
+      UI.h('div', { class: 'field-label' }, 'RAM chi tiết'), s2Ram.el,
+      UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => s2Ram.add() }, '+ Thêm RAM'),
+      UI.h('div', { class: 'field-label', style: 'margin-top:8px' }, 'HDD chi tiết'), s2Hdd.el,
+      UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => s2Hdd.add() }, '+ Thêm HDD'));
+    const s2More = collapsible('THÔNG TIN KHÁC (liên hệ, thông số thiết bị, IP…)', [
+        UI.h('div', { class: 'field-grid' }, field('Người liên hệ *', s2.contactName), field('SĐT *', s2.contactPhone)),
+        field('Email *', s2.contactEmail),
+        UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'THÔNG SỐ'),
+        UI.h('div', { class: 'field-grid' }, field('Kích thước thiết bị (số U) *', s2.deviceSize, '1–47'), field('Số lượng IP *', s2.ipNumber)),
+        UI.h('div', { class: 'field-grid' }, field('Băng thông Internet trong nước', s2.bandwidthLocal), field('Băng thông Internet quốc tế', s2.bandwidthInter)),
+        UI.h('div', { class: 'field-grid' }, field('Ổ cắm mạng', s2.netWorkSocket), field('Dây mạng', s2.internetCable)),
+        UI.h('div', { class: 'field-grid' }, field('Firewall *', s2.firewallAdd), field('Cpanel/Direct Admin/Plesk *', s2.cpanelAdd)),
+        UI.h('div', { class: 'field-grid' }, field('IP tính phí', s2.ipNotFree), field('IP không tính phí', s2.ipFree)),
+        UI.h('div', { class: 'field-grid' }, field('Thông tin cài đặt ban đầu *', s2.osAdd), field('Vị trí U *', s2.firstPositionU, '1–47')),
+        field('IP Address *', s2.ipAddress),
+        field('Ghi chú', s2.description),
+        s2Ded
+    ], false);
+    s2.service.addEventListener('change', () => {
+      const v = s2Services.get(s2.service.value), ded = !!v && String(v.serviceType) === IDC_DEDICATED;
+      s2Ded.style.display = ded ? '' : 'none';
+      if (['QC test colocation', 'QC test dedicated'].includes(s2.description.value)) s2.description.value = ded ? 'QC test dedicated' : 'QC test colocation';
+    });
+    const s2Terms = collapsible('BMS · ĐIỀU KHOẢN HĐ/PL', [
+        UI.h('div', { class: 'field-grid' }, field('Phân loại hợp đồng', s2.typeContract), field('Hình thức thanh toán', s2.payMethod)),
+        UI.h('div', { class: 'field-grid' },
+          field('Pháp nhân ký HĐ *', s2.legal),
+          UI.h('label', { class: 'd-block' }, UI.h('div', { class: 'field-label' }, s2PayLabels.months), s2.months)),
+        field('Thời hạn KH nghiệm thu (ngày) *', s2.acceptance, 'new-CM bắt buộc khi tạo hợp đồng'),
+        UI.h('div', { class: 'field-grid' },
+          field('Cước trả một lần (tổng)', s2.initial, 'Bao gồm cước cài đặt hoặc các chi phí trả một lần khác'),
+          UI.h('label', { class: 'd-block' }, UI.h('div', { class: 'field-label' }, s2PayLabels.monthly), s2.monthly)),
+        s2Total,
+        UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'LIÊN HỆ THU CƯỚC'),
+        s2BillingGrp.el,
+        UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => { s2BillingGrp.add(); s2ContactTouched = true; } }, '+ Thêm cụm liên hệ thu cước'),
+        UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'LIÊN HỆ KỸ THUẬT'),
+        s2TechGrp.el,
+        UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => { s2TechGrp.add(); s2ContactTouched = true; } }, '+ Thêm cụm liên hệ kỹ thuật'),
+        UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'padding:10px 0 4px;border-top:1px solid var(--ink-700);margin-top:10px;flex-wrap:wrap' },
+          UI.h('label', { class: 'd-flex align-items-center gap-2' }, s2.auto, UI.h('span', null, 'Tự động duyệt BGĐ + CM')),
+          UI.h('span', null, 'BGĐ:'), s2.bgd, UI.h('span', null, 'CM:'), s2.cm,
+          UI.h('span', { class: 'hint' }, '— duyệt thật trên staging'))
+    ], false);
+
+    const step2 = UI.h('div', { class: 'gen-body ll-step2' },
+      UI.h('div', { class: 'll-step2-head' },
+        UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 1'),
+        UI.h('h3', { class: 'll-step2-title' }, 'TẠO YÊU CẦU HỢP ĐỒNG / PHỤ LỤC')),
+      UI.h('label', { class: 'd-block' },
+        UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Mã cơ hội')),
+        s2.opp, UI.h('div', { style: 'margin-top:4px' }, s2OppStatus)),
+      field('Loại dịch vụ * (chỉ dịch vụ chưa tạo HĐ/PL)', s2.service),
+      s2Info,
+      UI.h('section', { class: 'll-panel' },
+        UI.h('div', { class: 'll-panel-title' }, 'THÊM CHI TIẾT — THÔNG TIN ĐỊA CHỈ TRIỂN KHAI (TOOL IDC)'),
+        UI.h('div', { class: 'field-grid' }, field('Location *', s2.location), field('Data Center *', s2.dataCenter)),
+        UI.h('div', { class: 'field-grid' }, field('Thời hạn thiết bị — từ ngày *', s2.fromDate), field('Thời hạn thiết bị — tới ngày *', s2.toDate)),
+        field('Số lượng *', s2.qty, '1–1000'),
+        s2More.head, s2More.body),
+      UI.h('section', { class: 'll-panel' },
+        s2Terms.head, s2Terms.body),
+      s2Submit, s2Status);
+
+    // ═════════════ BƯỚC 2 — TRIỂN KHAI TẠI IDC (ftms-stag.fpt.net/idc/V3/Deployment/List) ═════════════
+    // Tài khoản kỹ thuật (mặc định truongnv64 — linhntm50 bị IDC chặn quyền màn Triển khai) đăng nhập IDC → danh sách phiếu triển khai theo
+    // cơ hội/hợp đồng (api/bms/deploy) → chi tiết thiết bị (api/devices/bms/{id}) → điền thông tin + vị trí đặt → PUT api/devices + sento-ftelidc.
+    const d3 = {
+      account: inp('truongnv64', { style: 'max-width:200px' }),
+      opp: inp('', { placeholder: 'CH00087015 (tự điền từ Bước 1)' }),
+      contract: inp('', { placeholder: 'HNDC01149 (không bắt buộc)' }),
+      status: sel([['NEW|REDEPLOY', 'Yêu cầu mới'], ['NOC', 'Đang triển khai'], ['OK', 'Thực hiện thành công'], ['NOTOK|REMOVE|REJECT', 'Thực hiện thất bại']], 'NEW|REDEPLOY'),
+      ticket: UI.h('select', { class: 'app-select' }, opt('', '— nhập Mã cơ hội hoặc Hợp đồng để tải mã yêu cầu —')),
+    };
+    const d3Status = UI.h('div', { class: 'autoflow-status' });
+    const d3Line = lineOf(d3Status);
+    const d3Info = UI.h('div', { class: 'hint', style: 'display:block;font-size:12px;color:var(--ink-300);margin-top:4px' }, '');
+    const d3Devices = UI.h('div', null);
+    const d3Tickets = new Map();
+    const d3Cache = { types: null, locations: null, templates: new Map() };
+    // Thiết bị bị FTEL IDC từ chối ở Bước 3 (phản hồi NOT-OK trên RACA) → Bước 2 tự đổi trạng thái "FTEL IDC từ chối" (nhớ qua F5 bằng localStorage)
+    const d3Rejected = new Set((() => { try { return JSON.parse(localStorage.getItem('idc.rejectedDevices') || '[]'); } catch (e) { return []; } })());
+    const d3PanelHooks = new Map(); // mã thiết bị → hàm cập nhật nhãn trạng thái của khối thiết bị đang hiển thị
+    const d3Approved = new Set((() => { try { return JSON.parse(localStorage.getItem('idc.approvedDevices') || '[]'); } catch (e) { return []; } })()); // đã duyệt OK ở Bước 3 → "Đang hoạt động"
+    const d3Save = () => { localStorage.setItem('idc.rejectedDevices', JSON.stringify([...d3Rejected])); localStorage.setItem('idc.approvedDevices', JSON.stringify([...d3Approved])); };
+    const d3Unreject = (name) => { const k = String(name || '').toUpperCase(); const a = d3Rejected.delete(k), b = d3Approved.delete(k); if (a || b) d3Save(); };
+    const d3MarkRejected = (name) => {
+      const k = String(name || '').toUpperCase(); if (!k) return;
+      d3Rejected.add(k); d3Approved.delete(k); d3Save();
+      const hook = d3PanelHooks.get(k); if (hook) hook('REJECT');
+    };
+    const d3MarkApproved = (name) => {
+      const k = String(name || '').toUpperCase(); if (!k) return;
+      d3Approved.add(k); d3Rejected.delete(k); d3Save();
+      const hook = d3PanelHooks.get(k); if (hook) hook('ACTIVE');
+    };
+    // U đã được thiết bị khác (trong cùng phiếu) giữ chỗ khi chọn gợi ý: key `rackId|face` → Map(deviceId → Set U chiếm)
+    const d3Reserved = new Map(); const d3ResListeners = new Set();
+    const d3Excl = (rackId, face, exceptDev) => { const out = new Set(); const m = d3Reserved.get(rackId + '|' + face); if (m) m.forEach((set, id) => { if (id !== exceptDev) set.forEach((u) => out.add(u)); }); return out; };
+    const d3Email = () => toLoginEmail(d3.account.value.trim());
+    const d3Get = async (path) => {
+      const email = d3Email();
+      if (!email) throw new Error('Nhập tài khoản kỹ thuật.');
+      const token = await getCachedOrFreshIdcToken(email);
+      return (await api.generate('idc.api-get', { idcToken: token, path })).result.data.data;
+    };
+    const dateOnly = (v) => (v ? String(v).slice(0, 10) : '');
+
+    async function d3LoadList() {
+      const opp = d3.opp.value.trim().toUpperCase(), contract = d3.contract.value.trim().toUpperCase();
+      d3Tickets.clear(); d3.ticket.innerHTML = ''; d3Devices.innerHTML = ''; d3Info.textContent = '';
+      if (!opp && !contract) { d3.ticket.appendChild(opt('', '— nhập Mã cơ hội hoặc Hợp đồng để tải mã yêu cầu —')); return; }
+      d3.ticket.appendChild(opt('', '⏳ Đang tải…'));
+      try {
+        const q = `api/bms/deploy?pageNumber=1&pageSize=50&status=${encodeURIComponent(d3.status.value)}`
+          + (opp ? `&opportunityId=${encodeURIComponent(opp)}` : '') + (contract ? `&contractNumber=${encodeURIComponent(contract)}` : '');
+        const data = await d3Get(q);
+        const items = (data && data.items) || [];
+        d3.ticket.innerHTML = '';
+        items.forEach((t) => {
+          d3Tickets.set(String(t.id), t);
+          d3.ticket.appendChild(opt(t.id, `YC${t.id} · HĐ ${t.contractNumber || '—'}${t.subcontractNumber ? ' · PL ' + t.subcontractNumber : ''} · ${t.serviceTypeName || ''} · ${t.locationName || ''} · ${t.cusName || ''}`));
+        });
+        if (!items.length) d3.ticket.appendChild(opt('', '— chưa có mã yêu cầu nào ở trạng thái này —'));
+        else { d3.ticket.value = String(items[0].id); d3LoadDevices(); }
+        d3Info.textContent = `✓ ${items.length} mã yêu cầu (${d3.status.selectedOptions[0].textContent}) · tài khoản ${d3Email()}`;
+      } catch (e) { d3.ticket.innerHTML = ''; d3.ticket.appendChild(opt('', '✗ Tải lỗi')); d3Info.textContent = '✗ ' + (e.message || e); }
+    }
+
+    // ── U trống thật: position-u (emptyFront/emptyRear) trừ các U đã bookrack (booking-racks/booking-rack-by-rackid) ──
+    // position-u KHÔNG loại vị trí đã có phiếu bookrack (verify live: rack 167 bookrack U1–42 nhưng emptyFront vẫn đủ 42 U).
+    // IDC thỉnh thoảng trả dữ liệu rỗng mặc định (uNumber 0, rackId 0) khi bị gọi dồn → coi là lỗi, thử lại; cache ngắn theo rack
+    const d3RackCache = new Map();
+    const d3RackInflight = new Map();
+    function d3RackData(rackId) {
+      const hit = d3RackCache.get(rackId);
+      if (hit && Date.now() - hit.t < 60000) return Promise.resolve(hit.v);
+      if (!d3RackInflight.has(rackId)) d3RackInflight.set(rackId, d3RackFetch(rackId).finally(() => d3RackInflight.delete(rackId)));
+      return d3RackInflight.get(rackId);
+    }
+    async function d3RackFetch(rackId) {
+      let pos = null;
+      for (let i = 0; i < 5; i++) {
+        pos = await d3Get('api/master-data/noc/position-u?rackId=' + rackId);
+        if (pos && Number(pos.uNumber) > 0) break;
+        await new Promise((r) => setTimeout(r, 300 * (i + 1)));
+      }
+      if (!pos || !(Number(pos.uNumber) > 0)) throw new Error('IDC không trả dữ liệu vị trí U cho rack ' + rackId + ' (thử lại sau)');
+      const books = await d3Get('api/booking-racks/booking-rack-by-rackid/' + rackId);
+      const v = [pos, books];
+      d3RackCache.set(rackId, { t: Date.now(), v });
+      return v;
+    }
+    async function d3FreeU(rackId, position, size, extra) {
+      const [pos, books] = await d3RackData(rackId);
+      const empty = (position === 'Front' ? pos.emptyFront : pos.emptyRear) || [];
+      const blocked = new Set();
+      (extra || []).forEach((u) => blocked.add(u));
+      (books || []).forEach((b) => { const lo = Math.min(b.fromU, b.toU), hi = Math.max(b.fromU, b.toU); for (let u = lo; u <= hi; u++) blocked.add(u); });
+      const bookedU = new Set(blocked); // chỉ phần phiếu bookrack/giữ chỗ (để thống kê)
+      // chừa 1U rỗng phía dưới mỗi U đang có thiết bị (U không nằm trong danh sách trống = có thiết bị)
+      const emptySet = new Set(empty); const uMax = Number(pos.uNumber) || 0;
+      for (let u = 2; u <= uMax; u++) if (!emptySet.has(u)) blocked.add(u - 1);
+      const avail = new Set(empty.filter((u) => !blocked.has(u)));
+      const n = Math.max(1, Number(size) || 1);
+      // U khai báo là U cao nhất của thiết bị, thiết bị chiếm ngược xuống: [u-n+1 .. u] (đã kiểm chứng với rack 170/173)
+      const free = [...avail].sort((a, b) => a - b).filter((u) => { for (let k = 0; k < n; k++) if (!avail.has(u - k)) return false; return true; });
+      return { free, empty: empty.length, booked: empty.filter((u) => bookedU.has(u)).length, bookings: books || [] };
+    }
+
+    async function d3LoadDevices() {
+      d3Devices.innerHTML = ''; d3Reserved.clear(); d3ResListeners.clear(); d3RackCache.clear(); d3PanelHooks.clear();
+      const t = d3Tickets.get(d3.ticket.value);
+      if (!t) return;
+      d3Devices.appendChild(UI.h('div', { class: 'hint' }, '⏳ Đang tải thiết bị…'));
+      try {
+        const [devs, types, locs] = await Promise.all([
+          d3Get('api/devices/bms/' + t.id),
+          d3Cache.types || d3Get('api/master-data/noc/device-types'),
+          d3Cache.locations || d3Get('api/master-data/noc/locations'),
+        ]);
+        d3Cache.types = types; d3Cache.locations = locs;
+        d3Devices.innerHTML = '';
+        if (!devs || !devs.length) { d3Devices.appendChild(UI.h('div', { class: 'hint' }, 'Phiếu chưa có thiết bị.')); return; }
+        for (const dev of devs) d3Devices.appendChild(await d3BuildDevice(dev, t));
+      } catch (e) { d3Devices.innerHTML = ''; d3Devices.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ Tải thiết bị lỗi: ' + (e.message || e))); }
+    }
+
+    async function d3BuildDevice(dev, ticket) {
+      const editable = String(dev.deviceStatus || '').toUpperCase() === 'NEW';
+      const f = {
+        type: sel(d3Cache.types.map((x) => [x.id, x.name]), 23),
+        template: UI.h('select', { class: 'app-select' }),
+        power: inp('', { disabled: true }), size: inp('', { disabled: true }),
+        numPower: num(dev.numPowerSources || 1, { min: 1, max: 12 }),
+        ipNumber: num(dev.ipNumber ?? 1, { min: 0, max: 99999 }),
+        bwLocal: inp(dev.bandwidthLocal || ''), bwInter: inp(dev.bandwidthInter || ''),
+        socket: inp(dev.netWorkSocket || ''), cable: inp(dev.internetCable || ''),
+        firewall: sel([['1', 'Không'], ['2', 'Có']], dev.firewallAdd || 1), cpanel: sel([['1', 'Không'], ['2', 'Có']], dev.cpanelAdd || 1),
+        ipNotFree: inp(dev.ipNotFree || ''), ipFree: inp(dev.ipFree || ''), os: inp(dev.osadd || ''),
+        from: inp(dateOnly(dev.fromDateDevice), { type: 'date' }), to: inp(dateOnly(dev.toDateDevice), { type: 'date' }),
+        ip: inp(dev.ipAddress || ''), note: inp(dev.descriptionTech || 'Triển khai tự động qua tool'),
+        location: sel(d3Cache.locations.map((x) => [x.id, x.name])), dc: UI.h('select', { class: 'app-select' }), room: UI.h('select', { class: 'app-select' }),
+        zone: UI.h('select', { class: 'app-select' }), rack: UI.h('select', { class: 'app-select' }),
+        position: sel([['Front', 'Front (mặt trước)'], ['Rear', 'Rear (mặt sau)']], 'Front'), u: UI.h('select', { class: 'app-select' }),
+        suggest: UI.h('select', { class: 'app-select' }),
+      };
+      const isDed = String(dev.serviceTypeId ?? ticket?.serviceTypeId ?? '') === IDC_DEDICATED;
+      const ram = specRows(1, 'RAM'), hdd = specRows(2, 'HDD');
+      if (isDed) {
+        Object.assign(f, { brand: inp(dev.brandName || ''), cpu: inp(dev.cpu || ''), delivery: inp(dateOnly(dev.deliveryDate) || iso(new Date()), { type: 'date' }) });
+        const regs = dev.registeredDevices || [];
+        regs.filter((x) => x.type === 1).forEach((x) => ram.add({ ...x, unit: ({ 1: 'B', 2: 'KB', 3: 'MB', 4: 'GB', 5: 'TB' })[x.unit] || x.unit }));
+        regs.filter((x) => x.type === 2).forEach((x) => hdd.add({ ...x, unit: ({ 1: 'B', 2: 'KB', 3: 'MB', 4: 'GB', 5: 'TB' })[x.unit] || x.unit }));
+      }
+      const uInfo = UI.h('div', { class: 'hint', style: 'display:block;font-size:12px;color:var(--ink-300);margin-top:4px' }, '');
+      const status = UI.h('div', { class: 'autoflow-status' });
+      const line = lineOf(status);
+      let templates = [];
+      const fill = (el, list, mapper, keep) => { const cur = keep ? el.value : ''; el.innerHTML = ''; list.forEach((x) => el.appendChild(opt(...mapper(x)))); if (cur && [...el.options].some((o) => o.value === cur)) el.value = cur; };
+      const curTemplate = () => templates.find((x) => String(x.id) === f.template.value);
+      const syncTemplate = () => { const tp = curTemplate(); f.power.value = tp ? tp.maxPower : ''; f.size.value = tp ? tp.deviceSize : ''; };
+      async function loadTemplates() {
+        const typeId = f.type.value;
+        if (!d3Cache.templates.has(typeId)) d3Cache.templates.set(typeId, await d3Get('api/master-data/noc/device-templates?deviceTypeId=' + typeId));
+        templates = d3Cache.templates.get(typeId) || [];
+        fill(f.template, templates, (x) => [x.id, x.nameWithHeight || x.name]);
+        const size = Number(dev.deviceSize || 0);
+        const pick = templates.find((x) => x.deviceSize === size) || templates[0]; // validate của tool: nhãn "(nU)" phải khớp kích thước
+        if (pick) f.template.value = String(pick.id);
+        syncTemplate();
+      }
+      async function loadU() {
+        f.u.innerHTML = ''; uInfo.textContent = '';
+        if (!f.rack.value) return;
+        const r = await d3FreeU(f.rack.value, f.position.value, f.size.value || dev.deviceSize || 1, d3Excl(f.rack.value, f.position.value, dev.id));
+        const sz = Math.max(1, Number(f.size.value || dev.deviceSize || 1));
+        [...r.free].reverse().forEach((u) => f.u.appendChild(opt(u, sz > 1 ? `U${u} (chiếm U${u - sz + 1}–U${u})` : `U${u}`)));
+        if (!r.free.length) f.u.appendChild(opt('', '— không còn vị trí trống —'));
+        uInfo.textContent = `${r.free.length} vị trí trống (đã loại ${r.booked} U có phiếu bookrack${r.bookings.length ? ': ' + r.bookings.map((b) => `${b.code} U${Math.min(b.fromU, b.toU)}–${Math.max(b.fromU, b.toU)}`).join(', ') : ''}; thiết bị ${f.size.value || '?'}U cần ${f.size.value || '?'} U liền nhau, tính từ U chọn xuống dưới; chừa 1U rỗng phía dưới mỗi thiết bị).`;
+        if (r.free.length) f.u.value = String(r.free[r.free.length - 1]); // mặc định lấy từ trên xuống: U cao nhất còn chỗ
+        reserve();
+        return r;
+      }
+      let chainSeq = 0;
+      async function loadChain(from, preset) {
+        const my = ++chainSeq; // bỏ kết quả của lần load cũ nếu người dùng đã đổi tiếp (tránh ghi đè danh sách rack của zone khác)
+        // from: 'dc' | 'room' | 'zone' | 'rack'; preset = giá trị muốn chọn sẵn ở tầng đầu tiên
+        if (from === 'dc') { { const d = await d3Get('api/master-data/noc/data-centers?locationId=' + f.location.value); if (my !== chainSeq) return; fill(f.dc, d, (x) => [x.id, x.name]); } if (preset && [...f.dc.options].some((o) => o.value === String(preset))) f.dc.value = String(preset); from = 'room'; }
+        if (from === 'room') { { const d = await d3Get('api/master-data/noc/rooms?dataCenterId=' + f.dc.value); if (my !== chainSeq) return; fill(f.room, d, (x) => [x.id, x.name]); } from = 'zone'; }
+        if (from === 'zone') { { const d = await d3Get('api/master-data/noc/zones?roomId=' + f.room.value); if (my !== chainSeq) return; fill(f.zone, d, (x) => [x.id, x.name]); } from = 'rack'; }
+        if (from === 'rack') { { const d = await d3Get('api/master-data/noc/racks?zoneId=' + f.zone.value); if (my !== chainSeq) return; fill(f.rack, d, (x) => [x.id, x.name]); } }
+        await loadU();
+      }
+      // Gợi ý vị trí trống: quét các rack trong zone, mỗi (rack, mặt) còn chỗ đủ cho kích thước (U) của template
+      let suggestSeq = 0; let picked = false; let resKey = null;
+      const resetBtn = UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => { release(); showSuggest(); refreshSuggest(); d3ResListeners.forEach((fn) => fn()); } }, '↺ Chọn lại từ gợi ý');
+      const release = () => { if (resKey) { const m = d3Reserved.get(resKey); if (m) m.delete(dev.id); resKey = null; } };
+      const reserve = () => {
+        release();
+        if (!picked || !f.rack.value || !f.u.value) return;
+        const sz = Math.max(1, Number(f.size.value || dev.deviceSize || 1)); const top = Number(f.u.value);
+        const set = new Set(); for (let k = 0; k <= sz; k++) if (top - k >= 1) set.add(top - k); // chiếm sz U + chừa thêm 1 U bên dưới
+        resKey = f.rack.value + '|' + f.position.value;
+        if (!d3Reserved.has(resKey)) d3Reserved.set(resKey, new Map());
+        d3Reserved.get(resKey).set(dev.id, set);
+        d3ResListeners.forEach((fn) => fn());
+      };
+      // Cập nhật lại danh sách gợi ý (số vị trí, dải U) sau khi thiết bị khác chiếm chỗ
+      const uRuns = (list) => { // list tăng dần → các đoạn U liên tiếp, ghi từ trên xuống: U35–U25, U20–U17
+        const runs = []; for (const u of [...list].sort((a, b) => b - a)) { const r = runs[runs.length - 1]; if (r && r[1] - 1 === u) r[1] = u; else runs.push([u, u]); }
+        const t = runs.slice(0, 4).map(([a, b]) => (a === b ? `U${a}` : `U${a}–U${b}`)).join(', ');
+        return runs.length > 4 ? t + '…' : t;
+      };
+      const sugLabel = (x) => `${x.rack.name} · ${x.face === 'Front' ? 'Front (trước)' : 'Rear (sau)'} · ${x.cur.length} vị trí phù hợp (${uRuns(x.cur)})`;
+      const refreshSuggest = () => {
+        const data = f.suggest._data; if (!data) return;
+        const sz = Math.max(1, Number(f.size.value || dev.deviceSize || 1));
+        const keep = [];
+        data.forEach((x) => { const ex = d3Excl(x.rack.id, x.face, dev.id); x.cur = x.free.filter((u) => { for (let k = 0; k < sz; k++) if (ex.has(u - k)) return false; return true; }); if (x.cur.length) keep.push(x); });
+        f.suggest._shown = keep; f.suggest.innerHTML = '';
+        f.suggest.appendChild(opt('', keep.length ? `— Chọn gợi ý (${keep.length} vị trí, thiết bị ${sz}U) —` : `— không còn chỗ cho thiết bị ${sz}U —`));
+        keep.forEach((x, i) => f.suggest.appendChild(opt(String(i), sugLabel(x))));
+      };
+      d3ResListeners.add(() => { if (!picked) refreshSuggest(); });
+      const sugWrap = UI.h('div', {}, field('Gợi ý vị trí trống * (theo Rack · vị trí đặt, phù hợp kích thước U của Device Type/Template)', f.suggest));
+      const chosenWrap = UI.h('div', { style: 'display:none' });
+      const showSuggest = () => { picked = false; sugWrap.style.display = ''; chosenWrap.style.display = 'none'; };
+      async function loadSuggestions() {
+        const seq = ++suggestSeq; release(); showSuggest();
+        const sz = Math.max(1, Number(f.size.value || dev.deviceSize || 1));
+        f.suggest.innerHTML = ''; f.suggest.appendChild(opt('', '⏳ Đang tìm vị trí trống…'));
+        const racks = [...f.rack.options].slice(0, 25).map((o) => ({ id: o.value, name: o.textContent }));
+        const out = []; let next = 0, done = 0;
+        f.suggest._data = out;
+        const worker = async () => { // quét song song (6 rack một lúc), hiện dần kết quả
+          while (next < racks.length) {
+            const r = racks[next++];
+            for (const face of ['Front', 'Rear']) {
+              if (seq !== suggestSeq) return;
+              let x; try { x = await d3FreeU(r.id, face, sz, d3Excl(r.id, face, dev.id)); } catch (e) { continue; } // rack lỗi tạm thời → bỏ qua
+              if (x.free.length && seq === suggestSeq) { out.push({ rack: r, face, free: x.free }); out.sort((a, b) => racks.indexOf(a.rack) - racks.indexOf(b.rack) || (a.face < b.face ? -1 : 1)); if (!picked) refreshSuggest(); }
+            }
+            done++;
+            if (seq === suggestSeq && !picked && done < racks.length) uInfo.textContent = `⏳ Đang quét rack ${done}/${racks.length}… (đã có ${out.length} gợi ý)`;
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(6, racks.length) }, worker));
+        if (seq !== suggestSeq) return;
+        if (!picked) uInfo.textContent = '';
+        f.suggest._data = out; refreshSuggest();
+        if (!out.length) { f.suggest.innerHTML = ''; f.suggest.appendChild(opt('', `— không rack nào trong zone còn chỗ cho thiết bị ${sz}U —`)); }
+        return out;
+      }
+      f.suggest.addEventListener('change', async () => {
+        const x = (f.suggest._shown || [])[Number(f.suggest.value)];
+        if (!x || f.suggest.value === '') return;
+        if (![...f.rack.options].some((o) => o.value === x.rack.id)) f.rack.appendChild(opt(x.rack.id, x.rack.name)); f.rack.value = x.rack.id; f.position.value = x.face; picked = true; sugWrap.style.display = 'none'; chosenWrap.style.display = '';
+        await loadU().catch((e) => { uInfo.textContent = '✗ ' + (e.message || e); });
+      });
+      // Mặc định: chọn gợi ý đầu tiên (rack đầu tiên còn chỗ phù hợp)
+      async function pickFirstFreeRack() {
+        uInfo.textContent = '⏳ Đang tìm rack còn vị trí trống…';
+        const out = await loadSuggestions();
+        uInfo.textContent = out && out.length ? '' : 'Không tìm thấy rack trống trong 25 rack đầu của zone này — chọn zone/rack khác.';
+      }
+      f.location.addEventListener('change', async () => { try { await loadChain('dc'); await loadSuggestions(); } catch (e) { uInfo.textContent = '✗ ' + (e.message || e); } });
+      f.dc.addEventListener('change', async () => { try { await loadChain('room'); await loadSuggestions(); } catch (e) { uInfo.textContent = '✗ ' + (e.message || e); } });
+      f.room.addEventListener('change', async () => { try { await loadChain('zone'); await loadSuggestions(); } catch (e) { uInfo.textContent = '✗ ' + (e.message || e); } });
+      f.zone.addEventListener('change', async () => { try { await loadChain('rack'); await loadSuggestions(); } catch (e) { uInfo.textContent = '✗ ' + (e.message || e); } });
+      f.u.addEventListener('change', reserve);
+      f.rack.addEventListener('change', () => loadU().catch((e) => { uInfo.textContent = '✗ ' + (e.message || e); }));
+      f.position.addEventListener('change', () => loadU().catch((e) => { uInfo.textContent = '✗ ' + (e.message || e); }));
+      f.type.addEventListener('change', async () => { await loadTemplates(); loadU().catch(() => {}); loadSuggestions().catch(() => {}); });
+      f.template.addEventListener('change', () => { syncTemplate(); loadU().catch(() => {}); loadSuggestions().catch(() => {}); });
+
+      const run = async (send) => {
+        status.innerHTML = '';
+        const tp = curTemplate();
+        const miss = [];
+        if (!f.type.value) miss.push('Device Type'); if (!tp) miss.push('Device Template');
+        if (!(Number(f.numPower.value) >= 1 && Number(f.numPower.value) <= 12)) miss.push('Số nguồn (1–12)');
+        if (!f.from.value || !f.to.value) miss.push('Thời hạn thiết bị');
+        if (isDed) { if (!f.brand.value.trim()) miss.push('Brand Name'); if (!f.delivery.value) miss.push('Ngày hàng vào kho'); if (!ram.valid() || !hdd.valid()) miss.push('Dòng RAM/HDD (Tên, Dung lượng, Số lượng)'); }
+        if (!picked) miss.push('Vị trí trống (chọn ở ô Gợi ý)'); else { if (!f.rack.value) miss.push('Rack'); if (!f.u.value) miss.push('Position U'); }
+        if (miss.length) { line('✗ Thiếu/sai: ' + miss.join(', '), true); return; }
+        const sizeLbl = (tp.nameWithHeight || '').match(/\((\d+)\s*U\)/i);
+        if (sizeLbl && Number(sizeLbl[1]) !== Number(tp.deviceSize)) { line(`✗ Kích thước template ${sizeLbl[1]}U không khớp thiết bị ${tp.deviceSize}U.`, true); return; }
+        const txt = (el) => el.selectedOptions[0]?.textContent || '';
+        const body = {
+          idcToken: await getCachedOrFreshIdcToken(d3Email()), deviceId: dev.id,
+          deviceInfoJson: JSON.stringify({
+            ipNumber: Number(f.ipNumber.value), bandwidthLocal: f.bwLocal.value || null, bandwidthInter: f.bwInter.value || null, netWorkSocket: f.socket.value || null,
+            internetCable: f.cable.value || null, firewallAdd: Number(f.firewall.value), cpanelAdd: Number(f.cpanel.value), ipNotFree: f.ipNotFree.value || null, ipFree: f.ipFree.value || null,
+            osAdd: f.os.value || null, deviceType: Number(f.type.value), deviceTemplate: Number(tp.id), deviceSize: Number(tp.deviceSize), numPowerSources: Number(f.numPower.value),
+            descriptionTech: f.note.value || null, ipAddress: f.ip.value || null, fromDateDevice: f.from.value, toDateDevice: f.to.value,
+            ...(isDed ? { brandName: f.brand.value.trim(), cpu: f.cpu.value.trim() || null, deliveryDate: f.delivery.value } : {}),
+          }),
+          nocStartInfoJson: JSON.stringify({
+            nocLocationId: Number(f.location.value), nocLocationName: txt(f.location), nocDataCenterId: Number(f.dc.value), nocDataCenterName: txt(f.dc),
+            nocRoomId: Number(f.room.value), nocRoomName: txt(f.room), nocZoneId: Number(f.zone.value), nocZoneName: txt(f.zone),
+            nocRackId: Number(f.rack.value), nocRackName: txt(f.rack), positionU: Number(f.u.value), position: f.position.value,
+          }),
+          registeredDevicesJson: JSON.stringify([...(isDed ? [...ram.get(), ...hdd.get()] : []), { id: (dev.registeredDevices || []).find((x) => x.type === 4)?.id ?? 0, name: 'Công suất 1 nguồn (W)', storgageCapacity: tp.maxPower, unit: 'W', type: 4 }]),
+          nocDeviceTypeId: Number(f.type.value), nocDeviceTypeName: txt(f.type), nocDeviceTemplateId: Number(tp.id), nocDeviceTemplateName: tp.nameWithHeight || tp.name, sendToFtel: send,
+        };
+        btns.forEach((b) => { b.disabled = true; });
+        const l = line(send ? '⏳ Cập nhật thiết bị + gửi qua FTEL-IDC…' : '⏳ Cập nhật thiết bị…');
+        try {
+          await api.generate('idc.deploy-device', body);
+          l.textContent = `✓ ${dev.deviceName}: đã cập nhật và gửi qua FTEL-IDC (U${f.u.value} ${f.position.value} · ${txt(f.rack)})`;
+          d3Unreject(devKey); lock(); // giữ nguyên dữ liệu, khóa toàn bộ trường, ẩn nút gửi
+        } catch (e) { l.textContent = '✗ ' + (e.message || e); l.classList.add('is-error'); btns.forEach((b) => { b.disabled = false; }); }
+      };
+      const bSend = UI.h('button', { class: 'btn-generate', type: 'button', onclick: () => run(true) }, 'Cập nhật & gửi qua FTEL-IDC');
+      const btns = [bSend];
+
+      // Thông tin còn lại gom cụm (bấm tiêu đề để xổ xuống / gom lại)
+      const devMore = collapsible('THÔNG TIN KHÁC (công suất, số nguồn, IP, băng thông…)', [
+        UI.h('div', { class: 'field-grid' }, field('Công suất 1 nguồn (W)', f.power, 'theo template'), field('Số nguồn *', f.numPower, '1–12')),
+        UI.h('div', { class: 'field-grid' }, field('Số lượng IP', f.ipNumber), field('IP Address', f.ip)),
+        UI.h('div', { class: 'field-grid' }, field('Băng thông Internet trong nước', f.bwLocal), field('Băng thông Internet quốc tế', f.bwInter)),
+        UI.h('div', { class: 'field-grid' }, field('Ổ cắm mạng', f.socket), field('Dây mạng', f.cable)),
+        UI.h('div', { class: 'field-grid' }, field('Firewall *', f.firewall), field('Cpanel/Direct Admin/Plesk *', f.cpanel)),
+        UI.h('div', { class: 'field-grid' }, field('IP tính phí', f.ipNotFree), field('IP không tính phí', f.ipFree)),
+        field('Thông tin cài đặt ban đầu', f.os),
+        field('Ghi chú kỹ thuật', f.note),
+        ...(isDed ? [
+          UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'DEDICATED · CẤU HÌNH MÁY CHỦ'),
+          UI.h('div', { class: 'field-grid' }, field('Brand Name (HP/Dell/Cisco) *', f.brand), field('CPU', f.cpu)),
+          field('Ngày hàng vào kho *', f.delivery),
+          UI.h('div', { class: 'field-label' }, 'RAM chi tiết'), ram.el,
+          UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => ram.add() }, '+ Thêm RAM'),
+          UI.h('div', { class: 'field-label', style: 'margin-top:8px' }, 'HDD chi tiết'), hdd.el,
+          UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => hdd.add() }, '+ Thêm HDD'),
+        ] : []),
+      ], false);
+      const body = UI.h('div', {},
+        UI.h('div', { class: 'field-grid' }, field('Device Type *', f.type), field('Device Template *', f.template)),
+        field('Kích thước (U)', f.size, 'tự load theo Device Type/Template, không chỉnh sửa'),
+        UI.h('div', { class: 'field-grid' }, field('Thời hạn thiết bị — từ ngày *', f.from), field('Thời hạn thiết bị — tới ngày *', f.to)),
+        devMore.head, devMore.body,
+        UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'THÔNG TIN ĐỊA CHỈ TRIỂN KHAI'),
+        UI.h('div', { class: 'field-grid' }, field('Location *', f.location), field('Data Center *', f.dc)),
+        UI.h('div', { class: 'field-grid' }, field('Room *', f.room), field('Zone *', f.zone)),
+        sugWrap, chosenWrap, uInfo,
+        UI.h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px' }, bSend),
+        status);
+      chosenWrap.append(
+        UI.h('div', { class: 'field-grid' }, field('Rack *', f.rack), field('Vị trí đặt *', f.position)),
+        field('Gợi ý vị trí trống *', f.u),
+        resetBtn);
+      // Mỗi thiết bị là một khối riêng: bấm tiêu đề để xổ xuống / đóng lại
+      // Trạng thái thiết bị: đã gửi → NOC; RACA duyệt xong → IDC chuyển PENDING/ACTIVE/OK/DONE → hiển thị "Đang hoạt động"; bị từ chối → "FTEL IDC từ chối"
+      const STATUS_LABEL = { NEW: 'Mới', NOC: 'Đã gửi sang FTEL IDC', PENDING: 'Đang hoạt động', ACTIVE: 'Đang hoạt động', OK: 'Đang hoạt động', DONE: 'Đang hoạt động',
+        NOTOK: 'FTEL IDC từ chối', REJECT: 'FTEL IDC từ chối', REMOVE: 'FTEL IDC từ chối', REDEPLOY: 'FTEL IDC từ chối' };
+      const statusLbl = UI.h('span', { class: 'hint', style: 'margin-left:auto;font-weight:600' }, '');
+      const arrow = UI.h('span', {}, '▾');
+      const setStatus = (code) => { statusLbl.textContent = 'Trạng thái: ' + (STATUS_LABEL[String(code || '').toUpperCase()] || code || '?'); };
+      const head = UI.h('div', { class: 'll-panel-title', style: 'cursor:pointer;display:flex;align-items:center;gap:8px;user-select:none' }, arrow, `THIẾT BỊ ${dev.deviceName || dev.id}`, statusLbl);
+      const setOpen = (o) => { body.style.display = o ? '' : 'none'; arrow.textContent = o ? '▾' : '▸'; };
+      head.addEventListener('click', () => setOpen(body.style.display === 'none'));
+      const panel = UI.h('section', { class: 'll-panel' }, head, body);
+      const devKey = String(dev.deviceName || '').toUpperCase();
+      if (editable) d3Unreject(devKey); // thiết bị gửi lại (trạng thái Mới) thì bỏ dấu "từ chối" cũ
+      const effStatus = (code) => (d3Rejected.has(devKey) ? 'REJECT' : d3Approved.has(devKey) ? 'ACTIVE' : code);
+      setStatus(effStatus(dev.deviceStatus));
+      d3PanelHooks.set(devKey, (code) => setStatus(code));
+      function lock(code) {
+        body.querySelectorAll('input,select,button').forEach((e) => { e.disabled = true; });
+        bSend.style.display = 'none'; resetBtn.style.display = 'none';
+        picked = true; sugWrap.style.display = 'none'; chosenWrap.style.display = '';
+        setStatus(effStatus(code || 'NOC'));
+      }
+      async function initLocked() { // thiết bị đã gửi: hiển thị đúng dữ liệu đã lưu
+        if (dev.deviceType && [...f.type.options].some((o) => o.value === String(dev.deviceType))) f.type.value = String(dev.deviceType);
+        await loadTemplates();
+        if (dev.deviceTemplate && [...f.template.options].some((o) => o.value === String(dev.deviceTemplate))) { f.template.value = String(dev.deviceTemplate); syncTemplate(); }
+        if (dev.nocLocationId) f.location.value = String(dev.nocLocationId);
+        const chain = [[f.dc, 'api/master-data/noc/data-centers?locationId=' + f.location.value, dev.nocDataCenterId], [f.room, null, dev.nocRoomId], [f.zone, null, dev.nocZoneId], [f.rack, null, dev.nocRackId]];
+        const urls = ['api/master-data/noc/data-centers?locationId=', 'api/master-data/noc/rooms?dataCenterId=', 'api/master-data/noc/zones?roomId=', 'api/master-data/noc/racks?zoneId='];
+        let prev = f.location.value;
+        for (let i = 0; i < chain.length; i++) {
+          const [el, , id] = chain[i];
+          fill(el, await d3Get(urls[i] + prev), (x) => [x.id, x.name]);
+          if (id && ![...el.options].some((o) => o.value === String(id))) el.appendChild(opt(id, String(id)));
+          if (id) el.value = String(id);
+          prev = el.value;
+        }
+        f.position.value = dev.position === 'Rear' ? 'Rear' : 'Front';
+        f.u.innerHTML = ''; f.u.appendChild(opt(dev.positionU ?? '', dev.positionU != null ? `U${dev.positionU}${dev.deviceSize > 1 ? ` (chiếm U${dev.positionU - dev.deviceSize + 1}–U${dev.positionU})` : ''}` : '—'));
+        uInfo.textContent = '';
+        lock(dev.deviceStatus);
+      }
+      setOpen(false); // mặc định đóng, bấm tiêu đề để mở
+      // khởi tạo mặc định (async) — chỉ chạy khi mở khối lần đầu: phiếu nhiều thiết bị không phải quét rack cho tất cả cùng lúc
+      let inited = false;
+      const initOnce = () => { if (inited) return; inited = true; init(); };
+      head.addEventListener('click', initOnce);
+      const init = () => (async () => {
+        try {
+          if (!editable) { await initLocked(); return; }
+          await loadTemplates();
+          if (dev.nocLocationId && [...f.location.options].some((o) => o.value === String(dev.nocLocationId))) f.location.value = String(dev.nocLocationId);
+          await loadChain('dc', dev.nocDataCenterId);
+          await pickFirstFreeRack();
+        } catch (e) { uInfo.textContent = '✗ ' + (e.message || e); }
+      })();
+      return panel;
+    }
+    d3.ticket.addEventListener('change', d3LoadDevices);
+    // làm nóng token IDC + danh mục dùng chung ngay khi mở trang → lần tải mã yêu cầu/thiết bị đầu tiên không phải chờ đăng nhập
+    (async () => { try { const [ty, lo] = await Promise.all([d3Get('api/master-data/noc/device-types'), d3Get('api/master-data/noc/locations')]); d3Cache.types = d3Cache.types || ty; d3Cache.locations = d3Cache.locations || lo; } catch (e) { /* bỏ qua, tải lại khi cần */ } })();
+    d3.status.addEventListener('change', d3LoadList);
+    [d3.opp, d3.contract].forEach((e) => e.addEventListener('change', d3LoadList));
+    d3.account.addEventListener('change', () => { d3Cache.types = null; d3Cache.locations = null; d3Cache.templates.clear(); d3LoadList(); });
+
+    const step3 = UI.h('div', { class: 'gen-body ll-step2' },
+      UI.h('div', { class: 'll-step2-head' },
+        UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 2'),
+        UI.h('h3', { class: 'll-step2-title' }, 'TRIỂN KHAI TẠI IDC')),
+      UI.h('section', { class: 'll-panel' },
+        UI.h('div', { class: 'll-panel-title' }, 'TÀI KHOẢN KỸ THUẬT & MÃ YÊU CẦU'),
+        field('Tài khoản kỹ thuật IDC', d3.account, 'nhập tên tài khoản, tự thêm @fpt.com (cần có quyền màn Triển khai)'),
+        field('Mã cơ hội', d3.opp, 'tự điền khi tạo HĐ/PL thành công'),
+        UI.h('div', { class: 'field-grid' }, field('Trạng thái', d3.status), field('Mã yêu cầu (YC) *', d3.ticket)),
+        d3Info),
+      d3Devices, d3Status);
+
+
+    // ======================= Bước 3 — Duyệt phiếu tại RACA (http://172.27.131.227:5000) =======================
+    // Đăng nhập OTP (send-otp → verify-otp), phiên lưu localStorage theo email để F5 không phải đăng nhập lại (chỉ nhập lại khi hết phiên).
+    // Luồng duyệt: deployment-new (chờ phản hồi FTI) → accept-feedback (OK - Thiết bị up đúng quy định) → deployment-new/pending → accept-device {deviceId, deploymentId}.
+    // Phiên RACA DÙNG CHUNG do server giữ (RacaSessionStore): 1 người đăng nhập OTP thì mọi người dùng tool dùng luôn, không lưu token ở trình duyệt.
+    const r3 = {
+      account: inp('VanMTT3'), otp: inp('', { placeholder: 'Mã OTP (≥ 8 ký tự)', autocomplete: 'off' }),
+      location: UI.h('select', { class: 'app-select' }),
+      reason: UI.h('select', { class: 'app-select' }), power: num(1, { min: 1, max: 12 }), note: inp('Triển khai tự động qua tool'),
+    };
+    const r3Email = () => toLoginEmail(r3.account.value.trim());
+    const r3Status = UI.h('div', { class: 'autoflow-status' });
+    const r3Info = UI.h('div', { class: 'hint', style: 'display:block;margin:6px 0;font-size:11px;line-height:1.3' }, '');
+    const r3List = UI.h('div', {});
+    let r3Items = []; // { key, stage: 'feedback'|'pending', deploymentId, deviceISC, ... }
+    const r3Sel = new Set();
+
+    async function racaCall(method, path, body, withSession = true) {
+      const email = r3Email();
+      try {
+        const res = await api.generate('raca.call', { method, path, email: (withSession || path === '/verify-otp') ? (email || '') : '', bodyJson: body ? JSON.stringify(body) : '' });
+        return res.result.data.data;
+      } catch (e) {
+        if (withSession && /Hết phiên đăng nhập RACA|Chưa đăng nhập RACA/.test(String(e.message || e))) { r3Logged = false; r3Apply(); }
+        throw e;
+      }
+    }
+    let r3Logged = false;
+    const r3LoginBox = UI.h('div', {});
+    const r3SendBtn = UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button' }, 'Gửi OTP');
+    const r3LoginBtn = UI.h('button', { class: 'btn-generate', type: 'button' }, 'Đăng nhập');
+    const r3Msg = (txt, err) => { r3Info.textContent = txt; r3Info.style.color = err ? 'var(--danger, #ff6b6b)' : ''; };
+    function r3Apply() {
+      const email = r3Email();
+      r3LoginBox.style.display = r3Logged ? 'none' : '';
+      r3SendBtn.style.display = r3Logged ? 'none' : '';
+      r3Panel2.style.display = r3Logged ? '' : 'none';
+      if (r3Logged) r3Msg(`✓ Đã đăng nhập RACA: ${email} (phiên dùng chung — mọi người dùng tool đều dùng được, không cần đăng nhập lại)`, false);
+      else r3Msg(email ? `Chưa đăng nhập ${email}. Bấm "Gửi OTP" rồi nhập mã.` : 'Nhập tài khoản.', false);
+    }
+    // Hỏi server phiên dùng chung: lần đầu (initial) lấy luôn tài khoản đang đăng nhập để mọi người cùng dùng
+    async function r3Refresh(initial) {
+      try {
+        const st = (await api.generate('raca.call', { method: 'GET', path: '/__status', email: initial ? '' : (r3Email() || '') })).result.data.data;
+        if (initial && st.loggedIn && st.email) r3.account.value = String(st.email).replace(/@fpt\.com$/i, '');
+        r3Logged = !!st.loggedIn;
+      } catch (e) { r3Logged = false; }
+      r3Apply();
+      if (r3Logged) r3LoadLocations();
+    }
+    r3SendBtn.addEventListener('click', async () => {
+      const email = r3Email(); if (!email) { r3Msg('Nhập tài khoản.', true); return; }
+      r3SendBtn.disabled = true;
+      try { const r = await racaCall('POST', '/send-otp', { email }, false); r3Msg(`✓ ${r.msg || 'Đã gửi OTP'} tới ${email} (${r.sendMethod || 'chat/mail'}) — nhập mã OTP rồi bấm Đăng nhập.`, false); }
+      catch (e) { r3Msg('✗ ' + (e.message || e), true); }
+      r3SendBtn.disabled = false;
+    });
+    r3LoginBtn.addEventListener('click', async () => {
+      const email = r3Email(); const otp = r3.otp.value.trim();
+      if (!email) { r3Msg('Nhập tài khoản.', true); return; }
+      if (otp.length < 8) { r3Msg('Mã OTP phải có ít nhất 8 ký tự.', true); return; }
+      r3LoginBtn.disabled = true;
+      try {
+        const r = await racaCall('POST', '/verify-otp', { email, otp }, false);
+        if (!r || !r.loggedIn) throw new Error('Sai mã OTP.');
+        r3.otp.value = ''; r3LocLoaded = null; r3Refresh(false);
+      } catch (e) { r3Msg('✗ ' + (e.message || e), true); }
+      r3LoginBtn.disabled = false;
+    });
+    r3.account.addEventListener('change', () => { r3LocLoaded = null; r3Refresh(false); });
+
+    const r3Reasons = new Map();
+    let r3LocLoaded = null;
+    async function r3LoadLocations() {
+      if (r3LocLoaded === r3Email()) return;
+      try {
+        const locs = await racaCall('GET', '/locations?pageSize=-1');
+        const prev = r3.location.value;
+        r3.location.innerHTML = ''; r3.location.appendChild(opt('', '— Chọn Location —'));
+        (Array.isArray(locs) ? locs : locs.data || []).forEach((l) => r3.location.appendChild(opt(l.locationId, String(l.locationName).replace(/\s+/g, ' '))));
+        if (prev) r3.location.value = prev;
+        r3LocLoaded = r3Email();
+        // Chọn nguyên nhân phản hồi cho FTI (reasons loại "Up-new thiết bị" như màn Triển khai mới của RACA)
+        const rs = asArr(await racaCall('GET', '/reasons?pageSize=-1')).filter((x) => x.typeId === 3 && x.status === 1);
+        const prevR = r3.reason.value;
+        r3.reason.innerHTML = ''; r3Reasons.clear();
+        rs.sort((x, y) => (x.key === y.key ? 0 : x.key === 'OK' ? -1 : 1)).forEach((x) => { r3Reasons.set(String(x.reasonId), x); r3.reason.appendChild(opt(x.reasonId, `${x.key} - ${String(x.info).replace(/\s+/g, ' ')}`)); });
+        r3.reason.value = prevR && r3Reasons.has(prevR) ? prevR : (r3Reasons.has('1') ? '1' : (r3.reason.options[0] ? r3.reason.options[0].value : ''));
+      } catch (e) { r3Msg('✗ Tải Location lỗi: ' + (e.message || e), true); }
+    }
+
+    const fmtLocal = (d) => { const z = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`; };
+    const asArr = (r) => (Array.isArray(r) ? r : (r && r.data) || []);
+    // Phạm vi: CHỈ thiết bị của cơ hội/hợp đồng đang làm ở Bước 1–2 (mã TB lấy từ các mã yêu cầu IDC của cơ hội/hợp đồng đó)
+    async function r3Scope() {
+      const opp = d3.opp.value.trim().toUpperCase(), contract = d3.contract.value.trim().toUpperCase();
+      if (!opp && !contract) return null;
+      const q = 'api/bms/deploy?pageNumber=1&pageSize=100' + (opp ? `&opportunityId=${encodeURIComponent(opp)}` : '') + (contract ? `&contractNumber=${encodeURIComponent(contract)}` : '');
+      const data = await d3Get(q);
+      const tickets = (data && data.items) || [];
+      const names = new Set();
+      for (const t of tickets) { const devs = await d3Get('api/devices/bms/' + t.id); (devs || []).forEach((d) => { if (d.deviceName) names.add(String(d.deviceName).toUpperCase()); }); }
+      return { opp, contract, tickets: tickets.length, names };
+    }
+    let r3Seq = 0;
+    async function r3LoadDevices() {
+      const seq = ++r3Seq;
+      r3List.innerHTML = ''; r3Items = []; r3Sel.clear();
+      const loc = r3.location.value; if (!loc) return;
+      r3List.appendChild(UI.h('div', { class: 'hint' }, '⏳ Đang tải thiết bị đã gửi sang FTEL IDC…'));
+      try {
+        const scope = await r3Scope();
+        if (seq !== r3Seq) return;
+        if (!scope) { r3List.innerHTML = ''; r3List.appendChild(UI.h('div', { class: 'hint' }, 'Chưa có cơ hội/hợp đồng — hoàn tất Bước 1–2 (hoặc nhập Mã cơ hội / Số hợp đồng ở Bước 2) để tải thiết bị cần duyệt.')); return; }
+        const [a, b] = await Promise.all([
+          racaCall('GET', `/deployment-new?locationId=${loc}&logFeedbackStatus=0&pageSize=-1`),
+          racaCall('GET', `/deployment-new/pending?locationId=${loc}&pageSize=-1`),
+        ]);
+        if (seq !== r3Seq) return;
+        const pend = asArr(b);
+        const pendIds = new Set(pend.map((x) => x.deploymentId));
+        const parse = (x) => { try { return JSON.parse(x.dataBody || '{}'); } catch (e) { return {}; } };
+        const items = [];
+        pend.forEach((x) => { const d = parse(x); items.push({ stage: 'pending', deploymentId: x.deploymentId, deviceId: x.deviceId, deviceISC: x.deviceISC, service: x.serviceTypeName || d.serviceTypeName, serviceTypeId: x.serviceTypeId, contract: x.contractId || d.contractNumber, place: `${x.codeRoom || ''}.${x.rackName || ''}.${x.position || ''}-U${x.positionU}(${x.height || ''})`, received: x.receivedDate, tpl: x.deviceTemplateName }); });
+        asArr(a).forEach((x) => { if (pendIds.has(x.deploymentId)) return; const d = parse(x); items.push({ stage: 'feedback', deploymentId: x.deploymentId, deviceISC: x.deviceISC, service: d.serviceTypeName, serviceTypeId: x.serviceTypeId, contract: x.contractId || d.contractNumber, place: `${d.nocRoomName || ''}.${d.nocRackName || ''}.${d.nocPosition || ''}-U${d.positionU}(${d.deviceSize || ''})`, received: x.receivedDate, tpl: d.nocDeviceTemplateName }); });
+        r3Items = items.filter((x) => scope.names.has(String(x.deviceISC).toUpperCase()));
+        r3Items.forEach((x) => r3Sel.add(x.deploymentId)); // mặc định tích hết mã thiết bị của cơ hội/hợp đồng, bỏ tích mã không muốn duyệt
+        r3Scope.last = `${scope.opp ? 'cơ hội ' + scope.opp : ''}${scope.opp && scope.contract ? ' · ' : ''}${scope.contract ? 'HĐ ' + scope.contract : ''} (${scope.tickets} mã yêu cầu, ${scope.names.size} thiết bị)`;
+        r3Render();
+      } catch (e) { if (seq !== r3Seq) return; r3List.innerHTML = ''; r3List.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ ' + (e.message || e))); }
+    }
+    function r3Render() {
+      r3List.innerHTML = '';
+      const shown = r3Items;
+      r3List.appendChild(UI.h('div', { class: 'hint' }, `Mã thiết bị cần duyệt — phạm vi: ${r3Scope.last || ''}. Tích/bỏ tích để chọn mã duyệt; mã duyệt xong sẽ không còn hiện.`));
+      if (!shown.length) { r3List.appendChild(UI.h('div', { class: 'hint' }, r3Items.length ? 'Không có thiết bị khớp bộ lọc.' : 'Location này chưa có thiết bị nào của cơ hội/hợp đồng đã gửi sang FTEL IDC (chọn Location khác hoặc gửi thiết bị ở Bước 2).')); return; }
+      const all = UI.h('input', { type: 'checkbox' });
+      all.checked = shown.every((x) => r3Sel.has(x.deploymentId));
+      all.addEventListener('change', () => { shown.forEach((x) => (all.checked ? r3Sel.add(x.deploymentId) : r3Sel.delete(x.deploymentId))); r3Render(); });
+      const rows = shown.map((x) => {
+        const cb = UI.h('input', { type: 'checkbox' }); cb.checked = r3Sel.has(x.deploymentId);
+        cb.addEventListener('change', () => { cb.checked ? r3Sel.add(x.deploymentId) : r3Sel.delete(x.deploymentId); r3Count.textContent = `Đã chọn ${r3Sel.size} thiết bị`; });
+        return UI.h('tr', {}, UI.h('td', {}, cb), UI.h('td', {}, x.deviceISC), UI.h('td', {}, x.service || ''), UI.h('td', {}, x.contract || ''), UI.h('td', {}, x.place), UI.h('td', {}, x.tpl || ''),
+          UI.h('td', {}, x.stage === 'pending' ? 'Chờ Admin-IDC duyệt' : 'Chờ phản hồi FTI'));
+      });
+      const r3Count = UI.h('div', { class: 'hint' }, `Đã chọn ${r3Sel.size} thiết bị (${shown.length}/${r3Items.length} thiết bị)`);
+      r3List.appendChild(UI.h('div', { style: 'overflow:auto;max-height:360px' }, UI.h('table', { class: 'll-table', style: 'width:100%;font-size:12px' },
+        UI.h('thead', {}, UI.h('tr', {}, UI.h('th', {}, all), ...['Mã thiết bị', 'Dịch vụ', 'Mã HĐ', 'Vị trí', 'Device Template', 'Trạng thái RACA'].map((t) => UI.h('th', {}, t)))),
+        UI.h('tbody', {}, ...rows))), r3Count);
+    }
+    r3.location.addEventListener('change', r3LoadDevices);
+    [d3.opp, d3.contract].forEach((e) => e.addEventListener('change', () => { if (r3.location.value) r3LoadDevices(); }));
+
+    const r3ApproveBtn = UI.h('button', { class: 'btn-generate', type: 'button' }, 'Duyệt phiếu');
+    r3ApproveBtn.addEventListener('click', async () => {
+      r3Status.innerHTML = ''; const line = lineOf(r3Status);
+      const chosen = r3Items.filter((x) => r3Sel.has(x.deploymentId));
+      if (!chosen.length) { line('✗ Chọn ít nhất 1 thiết bị để duyệt.', true); return; }
+      r3ApproveBtn.disabled = true;
+      const loc = r3.location.value;
+      try {
+        for (const x of chosen) {
+          const l = UI.h('div', { class: 'autoflow-line' }, `⏳ ${x.deviceISC}: đang duyệt…`); r3Status.appendChild(l);
+          try {
+            let devId = x.deviceId;
+            const rs = r3Reasons.get(r3.reason.value);
+            if (!rs) throw new Error('chưa chọn nguyên nhân phản hồi cho FTI');
+            if (rs.key !== 'OK') {
+              // NOT-OK: chỉ phản hồi FTI (reject-feedback), KHÔNG duyệt tiếp ở Bảng thiết bị chờ duyệt cho Admin-IDC
+              if (x.stage !== 'feedback') throw new Error('phiếu đã phản hồi OK và đang chờ Admin-IDC — không phản hồi NOT-OK ở bước này');
+              await racaCall('POST', '/deployment-new/reject-feedback', { deploymentId: x.deploymentId, deviceISC: x.deviceISC, descriptionAction: r3.note.value || null, statusFeedBack: 'NOTOK', serviceTypeId: x.serviceTypeId, rackRentId: null, reasonId: Number(rs.reasonId) });
+              d3MarkRejected(x.deviceISC); // Bước 2 → "FTEL IDC từ chối"
+              l.textContent = `✓ ${x.deviceISC}: đã phản hồi NOT-OK (${rs.info}) — không duyệt tiếp; Bước 2 đã đổi trạng thái thành "FTEL IDC từ chối"`;
+              continue;
+            }
+            if (x.stage === 'feedback') {
+              // Bước "Phản hồi FTI": OK - Thiết bị up đúng quy định (reasonId 1); thời gian triển khai phải sau thời gian nhận phiếu
+              const recv = new Date(x.received); const start = new Date(recv.getTime() + 60000);
+              const end = new Date(Math.max(start.getTime() + 60000, Math.min(Date.now(), start.getTime() + 30 * 60000)));
+              await racaCall('POST', '/deployment-new/accept-feedback', {
+                deploymentId: x.deploymentId, descriptionAction: r3.note.value || null, numberPower: Number(r3.power.value) || 1,
+                startTime: fmtLocal(start), endTime: fmtLocal(end), colleague: null, deviceISC: x.deviceISC, statusFeedBack: 'OK', rackRentId: null,
+                serviceTypeId: x.serviceTypeId, reasonId: Number(rs.reasonId),
+              });
+              const pend = asArr(await racaCall('GET', `/deployment-new/pending?locationId=${loc}&pageSize=-1`));
+              const row = pend.find((p) => p.deploymentId === x.deploymentId);
+              if (!row) throw new Error('đã phản hồi FTI nhưng chưa thấy phiếu trong Bảng thiết bị chờ duyệt cho Admin-IDC');
+              devId = row.deviceId;
+            }
+            // Bảng chờ duyệt Admin-IDC → icon check ("Đồng ý")
+            await racaCall('POST', '/deployment-new/accept-device', { deviceId: devId, deploymentId: x.deploymentId });
+            d3MarkApproved(x.deviceISC); // Bước 2 → "Đang hoạt động"
+            l.textContent = `✓ ${x.deviceISC}: đã duyệt hoàn tất phiếu (${x.deploymentId}) — Bước 2 đã đổi trạng thái thành "Đang hoạt động"`;
+          } catch (e) { l.textContent = `✗ ${x.deviceISC}: ${e.message || e}`; l.classList.add('is-error'); }
+        }
+      } finally { r3ApproveBtn.disabled = false; r3LoadDevices(); }
+    });
+
+    const r3Panel2 = UI.h('div', {},
+      field('Location', r3.location, 'load theo Location của IDC; chọn xong sẽ tải mã thiết bị của cơ hội/hợp đồng ở Bước 2 đã gửi sang FTEL IDC'),
+      field('Chọn nguyên nhân phản hồi cho FTI *', r3.reason, 'OK → duyệt tiếp ở Bảng thiết bị chờ duyệt cho Admin-IDC; NOT-OK → chỉ phản hồi, không duyệt tiếp'),
+      UI.h('div', { class: 'field-grid' }, field('Số nguồn thiết bị', r3.power, 'dùng khi phản hồi FTI (OK)'), field('Ghi chú cho FTI', r3.note)),
+      r3List,
+      UI.h('div', { style: 'margin-top:10px;display:flex;gap:8px' }, r3ApproveBtn, UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => r3LoadDevices() }, '↻ Tải lại')),
+      r3Status);
+    const step4 = UI.h('div', { class: 'gen-body ll-step2' },
+      UI.h('div', { class: 'll-step2-head' },
+        UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 3'),
+        UI.h('h3', { class: 'll-step2-title' }, 'DUYỆT PHIẾU TẠI RACA')),
+      UI.h('section', { class: 'll-panel' },
+        UI.h('div', { class: 'll-panel-title' }, 'ĐĂNG NHẬP RACA'),
+        UI.h('div', { style: 'display:flex;gap:8px;align-items:flex-end' },
+          UI.h('div', { style: 'flex:1;min-width:0' }, field('Account thực hiện', r3.account, 'nhập tên tài khoản, tự thêm @fpt.com')),
+          UI.h('div', { style: 'margin-bottom:2px' }, r3SendBtn)),
+        r3LoginBox, r3Info),
+      UI.h('section', { class: 'll-panel' }, UI.h('div', { class: 'll-panel-title' }, 'CHỌN THIẾT BỊ CẦN DUYỆT'), r3Panel2));
+    r3LoginBox.append(field('Mã OTP', r3.otp, 'bấm "Gửi OTP" để nhận mã qua chat/mail'), UI.h('div', { style: 'display:flex;gap:8px;margin:6px 0' }, r3LoginBtn));
+    r3Refresh(true);
+
+    host.appendChild(UI.h('div', { class: 'master-grid' },
+      UI.h('article', { class: 'gen-card' },
+        UI.h('header', { class: 'gen-header' },
+          UI.h('div', { class: 'gen-eyebrow' }, UI.h('span', { class: 'dot' }), 'Opportunity'),
+          UI.h('h3', { class: 'gen-title' }, 'IDC — Trung tâm dữ liệu'),
+          UI.h('p', { class: 'gen-signature' }, 'Bước 1: nhập Mã cơ hội (nhóm Trung tâm dữ liệu) → "Thêm chi tiết" (Location/Data Center… từ tool IDC) + điều khoản HĐ/PL → BGĐ + CM duyệt. Bước 2: tài khoản kỹ thuật triển khai tại IDC. Hiện hỗ trợ Colocation và Dedicated.')),
+        step2, step3, step4)));
   }
 
   /**
@@ -437,6 +1512,7 @@
     if (active === 'ivoice') renderIvoicePage();
     if (active === 'sm') renderSmPage();
     if (active === 'll') renderLlPage();
+    if (active === 'idc') renderIdcPage();
 
     // Hiện/ẩn home
     const isHome = !active;
@@ -750,11 +1826,10 @@
     // pageKind 'll' = trang LL: dropdown = toàn bộ loại dịch vụ nhóm "Kênh truyền".
     const pageKind = opts.pageKind || 'ivoice';
     // Dropdown SM = đúng danh mục "Loại dịch vụ" của SM deploy (11 loại,
-    // confirmed live 2026-12-01 /sm/v2/sd/deploys) + CloudCX + OnCX (nhóm Tổng
-    // đài, không link SM nhưng vẫn cần đăng ký BMS). 13 mục tổng cộng.
-    const SM_SERVICE_VALUES = ['oncallcx', 'tongdai-oncall', 'cloudcx', 'oncx',
+    // confirmed live 2026-12-01 /sm/v2/sd/deploys) + OnCallCX + Tổng đài OnCall.
+    const SM_SERVICE_VALUES = ['oncallcx', 'tongdai-oncall',
       'sm-autocall', 'sm-azure', 'sm-higiocloud', 'sm-hosting-email', 'sm-office365',
-      'sm-onmeeting', 'sm-sdwan', 'sm-window365', 'sm-xinhxinh'];
+      'sm-sdwan', 'sm-window365'];
     const LL_SERVICE_GROUP = '11000';
     const LL_LOOKUP_USER = 'chuyennt5';
     const LL_APPROVER_USER = 'linhntm50'; // mặc định "Tài khoản duyệt" Bước 3 — tách riêng khỏi LL_LOOKUP_USER (tra cứu cơ hội)
@@ -812,17 +1887,6 @@
         serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
         serviceType: '13002',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      // CloudCX (13001) & OnCX (13003) — cùng nhóm Tổng đài 13000, tách bộ 4 file
-      // generator riêng (sm.cloudcx.* / sm.oncx.*). Tái dùng form OnCallCX; submit
-      // route sang generator riêng theo serviceType. Test live 2026-11-30 trên CH00086752.
-      { value: 'cloudcx', label: 'CloudCX (SM)', supported: true,
-        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
-        serviceType: '13001',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
-      { value: 'oncx', label: 'OnCX (SM)', supported: true,
-        serviceGroup: '13000', serviceGroupLabel: 'Tổng đài',
-        serviceType: '13003',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
       // ── Dịch vụ SM deploy nhóm sd (ngoài họ oncall) — serviceGroup/serviceType
       // + shape serviceInfor.dataValue (field sdDataFields) lấy live 2026-12-01 từ
       // init-data.serviceParams (CH00086772). Tất cả route chung generator
@@ -851,10 +1915,6 @@
         serviceGroup: '2000', serviceGroupLabel: 'Cloud partner', serviceType: '2003',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
         sdDataFields: [ { key: 'customerID', label: 'Customer ID', value: 'QC001' } ] },
-      { value: 'sm-xinhxinh', label: 'Xinh Xinh', supported: true, sdGeneric: true,
-        serviceGroup: '5000', serviceGroupLabel: 'Dịch vụ phần mềm (SaaS)', serviceType: '5003',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
-        sdDataFields: [] },
       { value: 'sm-sdwan', label: 'SDwan', supported: true, sdGeneric: true,
         serviceGroup: '9000', serviceGroupLabel: 'Thiết bị', serviceType: '9005',
         typeDocContract: 1, typeDocContractLabel: 'Hợp đồng',
@@ -883,9 +1943,6 @@
           { key: 'serverType', label: 'Loại server * (1=Windows, 2=Linux)', value: '2' },
           { key: 'programLanguage', label: 'Ngôn ngữ lập trình', value: '' },
           { key: 'dataBaseName', label: 'Cơ sở dữ liệu', value: '' } ] },
-      { value: 'sm-onmeeting', label: 'OnMeeting', supported: false,
-        serviceGroup: '10000', serviceGroupLabel: 'Hội nghị truyền hình', serviceType: '10002',
-        typeDocContract: 1, typeDocContractLabel: 'Hợp đồng' },
       // LL — nhóm "Kênh truyền" (serviceGroup=11000). Danh sách id/tên lấy LIVE
       // 2026-11-30 từ bms-service GET master-data/service-types/groups (đủ 24 loại,
       // isActive=1). supported=false: chưa capture payload tạo YCHD LL (xem
@@ -1024,6 +2081,69 @@
     const llExecutiveSelect = UI.h('select', { class: 'app-select' });
     const llDescInput = UI.h('textarea', { class: 'app-input', rows: 3, maxlength: 200 });
     const llSurveyStatus = UI.h('div', { class: 'autoflow-status' });
+    // ── Thanh tiến trình theo bước: chip = giai đoạn; bấm chip để chọn "làm tới đâu" (giai đoạn cuối sẽ chạy).
+    // mark(key, 'run'|'ok'|'err'|'skip') tô trạng thái khi chạy. selectEl (nếu có) giữ value để code cũ đọc như trước.
+    function llStageBar(stages, { selectEl = null, selectable = true, initial } = {}) {
+      const el = UI.h('div', { class: 'll-stagebar' + (selectable ? ' is-selectable' : '') });
+      const hint = UI.h('div', { class: 'll-stagebar-hint' });
+      const chips = new Map();
+      let stop = initial ?? (selectEl ? selectEl.value : stages[stages.length - 1].key);
+      const idx = (k) => stages.findIndex((x) => x.key === k);
+      function paint() {
+        const si = idx(stop);
+        stages.forEach((st, i) => {
+          const c = chips.get(st.key);
+          c.classList.toggle('is-off', selectable && !st.alt && i > si && !(stages[si] && stages[si].alt && i < si));
+          c.classList.toggle('is-stop', selectable && st.key === stop);
+        });
+        if (selectable) {
+          const st = stages[si];
+          const lastMain = stages.map((x) => !x.alt).lastIndexOf(true);
+          hint.textContent = st ? (st.alt ? `Chạy tới: ${st.label}` : `Chạy tới: ${st.label}${si < lastMain ? ' — dừng ở đây' : ' — chạy hết'}`) : '';
+        }
+      }
+      stages.forEach((st, i) => {
+        const c = UI.h('button', { type: 'button', class: 'll-stage' + (st.alt ? ' is-alt' : ''), title: st.title || st.label },
+          UI.h('span', { class: 'll-stage-dot' }, String(i + 1)), UI.h('span', { class: 'll-stage-lbl' }, st.label));
+        if (selectable) c.onclick = () => { stop = st.key; if (selectEl) selectEl.value = st.key; paint(); };
+        else c.disabled = true;
+        chips.set(st.key, c); el.appendChild(c);
+        if (i < stages.length - 1 && !stages[i + 1].alt) el.appendChild(UI.h('span', { class: 'll-stage-sep' }));
+      });
+      if (selectEl) selectEl.addEventListener('change', () => { stop = selectEl.value; paint(); });
+      paint();
+      const api_ = {
+        el: UI.h('div', { class: 'll-stagewrap' }, el, hint),
+        stop: () => stop,
+        upTo: () => { const st = stages[idx(stop)]; return st && st.alt ? stages.filter((x) => !x.alt).map((x) => x.key) : stages.slice(0, idx(stop) + 1).map((x) => x.key); },
+        reset: () => chips.forEach((c) => c.classList.remove('is-run', 'is-ok', 'is-err', 'is-skip')),
+        mark: (k, state) => { const c = chips.get(k); if (!c) return; c.classList.remove('is-run', 'is-ok', 'is-err', 'is-skip'); if (state) c.classList.add('is-' + state); },
+        markMany: (keys, state) => keys.forEach((k) => api_.mark(k, state)),
+      };
+      return api_;
+    }
+    // Thanh tổng các bước của luồng LL (đầu trang): trạng thái từng Bước trong phiên này, bấm để cuộn tới bước.
+    const llPipe = (() => {
+      const steps = [['b1', 'B1 · Yêu cầu KS'], ['b2', 'B2 · Phiếu KS'], ['b3', 'B3 · Duyệt KS'], ['b4', 'B4 · HĐ/PL'], ['b5', 'B5 · Triển khai']];
+      const targets = {};
+      const bar = llStageBar(steps.map(([key, label]) => ({ key, label })), { selectable: false });
+      bar.el.classList.add('ll-pipe');
+      steps.forEach(([k]) => {
+        const chip = bar.el.querySelectorAll('.ll-stage')[steps.findIndex((x) => x[0] === k)];
+        chip.disabled = false;
+        chip.onclick = () => targets[k] && targets[k].scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return { el: UI.h('div', { class: 'gen-body ll-pipe-wrap' }, UI.h('div', { class: 'll-panel-title' }, 'TIẾN TRÌNH LUỒNG KÊNH TRUYỀN'), bar.el),
+        mark: bar.mark, target: (k, node) => { targets[k] = node; } };
+    })();
+    const LL_UNIT_NAMES = { 611: 'Hạ tầng FTI', 602: 'TIN', 603: 'PNC', 604: 'ISP Khác', 511: 'Hạ tầng FTI', 502: 'TIN', 503: 'PNC', 504: 'ISP Khác', 509: 'TIN/PNC' };
+    const LL_CH_NAMES = { 6100: 'ONNET', 6101: 'OFFNET qua FPT', 6102: 'OFFNET không qua FPT' };
+    const llUnitLabel = (x) => (x.channelType || x.unit) ? `[${LL_CH_NAMES[x.channelType] || x.channelType || ''}${x.unit ? ' · ' + (LL_UNIT_NAMES[x.unit] || x.unit) : ''}] ` : '';
+    // Loại dịch vụ / kênh mà Bước 5 (triển khai) CHƯA hỗ trợ — khảo sát + HĐ/PL vẫn chạy bình thường.
+    const LL_DEPLOY_UNSUPPORTED_TYPES = { 11016: 'FTTH (chỉ OFFNET/ISP Khác — cần BMO)', 11018: 'SDwan + FTTH (chỉ OFFNET/ISP Khác — cần BMO)',
+      11020: 'SDWAN40 gói (đối tác optimal-assign)', 11021: 'SDWAN70 gói (đối tác optimal-assign)', 11022: 'SDWAN120 gói (đối tác optimal-assign)', 11023: 'SDWAN200 gói (đối tác optimal-assign)' };
+
+    const llS1Bar = llStageBar([{ key: 'login', label: 'Đăng nhập Sale (BMS)' }, { key: 'work', label: 'Tạo công việc "Yêu cầu khảo sát"' }, { key: 'next', label: 'Điền sẵn workId sang Bước 2' }], { selectable: false });
     const llSurveyBody = UI.h('div', { class: 'gen-body' },
       UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 1'),
       UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Yêu cầu khảo sát (BMS)'),
@@ -1034,6 +2154,7 @@
         field('Độ ưu tiên', llPrioritySelect),
         field('Người thực hiện', llExecutiveSelect, 'thành viên AM/position 1-2 của cơ hội')),
       field('Mô tả', llDescInput),
+      llS1Bar.el,
       llSurveyStatus);
     function renderLlExecutives() {
       llExecutiveSelect.innerHTML = '';
@@ -1063,7 +2184,14 @@
           line.classList.add('is-error');
           return;
         }
+        // Chặn gọi trùng: dịch vụ đã tạo công việc KS trong phiên này → không gọi BMS lần 2 (BMS báo "đã được tạo công việc").
+        if (sv.b1WorkId) {
+          line.textContent = `✓ Dịch vụ này đã tạo công việc khảo sát (workId=${sv.b1WorkId}) — không tạo lại, làm tiếp Bước 2.`;
+          llS2WorkIdInput.value = sv.b1WorkId; prepareLlStep2();
+          return;
+        }
         submitLlSurveyButton.disabled = true;
+        llS1Bar.reset(); llS1Bar.mark('login', 'run'); llPipe.mark('b1', 'run');
         line.textContent = `⏳ Đăng nhập ${saleEmail} & tạo yêu cầu khảo sát…`;
         const params = (token) => ({
           bearerToken: token, opportunityId: llOppCode,
@@ -1085,7 +2213,9 @@
           }
           const d = resp.result.data;
           line.textContent = `✓ Đã tạo yêu cầu khảo sát — workId=${d.workId ?? '?'} → điền tiếp Bước 2 bên dưới`;
-          if (d.workId) llS2WorkIdInput.value = d.workId;
+          llS1Bar.markMany(['login', 'work'], 'ok');
+          if (d.workId) { llS2WorkIdInput.value = d.workId; llS1Bar.mark('next', 'ok'); sv.b1WorkId = d.workId; }
+          llPipe.mark('b1', 'ok');
           prepareLlStep2();
           if (d.redirectUrl) {
             llSurveyStatus.appendChild(UI.h('div', { class: 'autoflow-line' },
@@ -1095,6 +2225,7 @@
         } catch (err) {
           line.textContent = '✗ Tạo yêu cầu khảo sát lỗi: ' + (err.message || err);
           line.classList.add('is-error');
+          llS1Bar.mark('work', 'err'); llPipe.mark('b1', 'err');
         } finally {
           submitLlSurveyButton.disabled = false;
         }
@@ -1229,7 +2360,8 @@
     // Loại địa chỉ: domestic=5901 · international=5902 · dc=5903 (BMS gửi 3 mảng riêng).
     // 'all' (user chốt): gộp cả 3 loại địa chỉ — tạo đủ loại khảo sát cho Trong nước + Quốc tế +
     // Trong DC cùng lúc (số loại mỗi phần theo đúng BR01-06, xem llAllowForKind).
-    const LL_ADDR_TYPES = [['domestic', 'Trong nước'], ['international', 'Quốc tế'], ['dc', 'Trong DC'], ['all', 'Tất cả']];
+    // User chốt 2026-12-04: TẠM BỎ QUA DC (ẩn tab 'Trong DC'; 'Tất cả' cũng không sinh địa chỉ DC). Bật lại: thêm ['dc', 'Trong DC'] + 'dc' trong llKindsToProcess.
+    const LL_ADDR_TYPES = [['domestic', 'Trong nước'], ['international', 'Quốc tế'], ['all', 'Tất cả']];
     let llAddrType = 'domestic';
     const llAddrTabs = UI.h('div', { class: 'll-addr-tabs' }, ...LL_ADDR_TYPES.map(([k, label]) =>
       UI.h('button', { type: 'button', class: 'll-addr-tab', 'data-k': k, onclick: () => llSetAddrType(k) }, label)));
@@ -1307,11 +2439,11 @@
       // 'all': hiện cả 3 khối cùng lúc — user nhập đủ cả 3 loại địa chỉ, submit ra đủ loại KS mỗi phần.
       llDomesticBlock.hidden = !(k === 'domestic' || k === 'all');
       llIntlBlock.hidden = !(k === 'international' || k === 'all');
-      llDcBlock.hidden = !(k === 'dc' || k === 'all');
+      llDcBlock.hidden = k !== 'dc'; // 'all' không còn gồm DC
       portField.hidden = k === 'domestic'; // Quốc tế/Trong DC (kể cả trong 'all') đều cần Port Interface
       delete a.channelTypeCode.dataset.touched;
       llApplyServiceRules(); // Loại khảo sát + thuê đối tác đổi theo tab
-      if ((k === 'dc' || k === 'all') && !a.idcLocationId.value) llIdcCascade('location').catch(llShowError);
+      if (k === 'dc' && !a.idcLocationId.value) llIdcCascade('location').catch(llShowError);
     }
     const bwLabel = UI.h('span', { class: 'lbl' }, 'Băng thông (MB) *');
     const bwField = UI.h('label', { class: 'd-block' }, UI.h('div', { class: 'field-label' }, bwLabel), a.bandwidth);
@@ -1368,12 +2500,17 @@
     // "Tất cả": 1 dòng cho MỖI loại khảo sát đang được phép ở dropdown (list đã tự áp rule
     // BR01-06 qua llApplyServiceRules — không cần lặp lại ràng buộc theo dịch vụ ở đây).
     function llChannelVariants() {
-      if (a.channelTypeCode.value !== 'ALL') {
-        return [{ code: Number(a.channelTypeCode.value), hire: llIsOffnet() ? a.hirePartnerCode.value : null }];
+      const v = a.channelTypeCode.value;
+      if (v !== 'ALL' && v !== 'ALL5') {
+        return [{ code: Number(v), hire: llIsOffnet() ? a.hirePartnerCode.value : null }];
       }
-      return [...a.channelTypeCode.options]
-        .filter((o) => o.value && o.value !== 'ALL')
+      const base = [...a.channelTypeCode.options]
+        .filter((o) => o.value && o.value !== 'ALL' && o.value !== 'ALL5')
         .map((o) => ({ code: Number(o.value), hire: llDefaultHireFor(o.value) }));
+      if (v === 'ALL') return base;
+      const on = base.filter((x) => String(x.code) === LL_CH.ONNET);
+      const off = base.filter((x) => String(x.code) !== LL_CH.ONNET);
+      return [...on, ...on.map((x) => ({ ...x })), ...on.map((x) => ({ ...x })), ...off];
     }
     // Tab "Tất cả": luôn sinh đủ loại khảo sát cho 1 kind cụ thể (không phụ thuộc lựa chọn dropdown,
     // dropdown bị ẩn ở mode này) — dùng llAllowForKind để tôn trọng BR01-06.
@@ -1413,6 +2550,11 @@
         // FTTH/SDwan+FTTH luôn 2 OFFNET ở cả 3 loại địa chỉ → All = 2 phiếu; còn lại theo allow ở
         // trên: Trong nước 3 / Quốc tế 2 / Trong DC 2).
         if (ch.length > 1) a.channelTypeCode.appendChild(UI.h('option', { value: 'ALL' }, `Tất cả (${ch.length} loại)`));
+        // "5 phương án": 3 địa chỉ ONNET (Bước 3 xoay vòng đơn vị Hạ tầng FTI → TIN → PNC) + mỗi loại OFFNET được phép.
+        // Chỉ khi dịch vụ cho ONNET tự do (SD-WAN gói khoá ONNET + tự gán TIN/PNC; FTTH chỉ OFFNET → không có).
+        if (cons === 'free' && ch.some((c) => String(c.code) === LL_CH.ONNET)) {
+          a.channelTypeCode.appendChild(UI.h('option', { value: 'ALL5' }, `5 phương án (3 ONNET: Hạ tầng FTI/TIN/PNC + ${ch.length - 1} OFFNET)`));
+        }
         // Mặc định chọn "Tất cả" khi có (user chốt) — chỉ ONNET khi không có All (vd SDwan40-200).
         if (!a.channelTypeCode.dataset.touched) {
           if (ch.length > 1) a.channelTypeCode.value = 'ALL';
@@ -1648,7 +2790,7 @@
     }
     // Tab hiện tại → danh sách loại địa chỉ cần xử lý: 1 loại bình thường, cả 3 loại khi 'all'.
     function llKindsToProcess() {
-      return llAddrType === 'all' ? ['domestic', 'international', 'dc'] : [llAddrType];
+      return llAddrType === 'all' ? ['domestic', 'international'] : [llAddrType]; // DC tạm bỏ qua (2026-12-04)
     }
     // DEBUG tạm (gỡ sau khi xong): expose để gọi trực tiếp từ Console, không qua click, nhằm
     // xác định đúng chỗ gãy trên MÁY THẬT của user thay vì đoán qua môi trường test khác.
@@ -1787,8 +2929,10 @@
     }
     llRenderRows();
 
+    const llS2Bar = llStageBar([{ key: 'check', label: 'Kiểm tra thông tin + địa chỉ' }, { key: 'create', label: 'Tạo phiếu yêu cầu khảo sát (SM)' }, { key: 'next', label: 'Điền sẵn Mã phiếu sang Bước 3' }], { selectable: false });
+    const llS2Used = new Map(); // workId → mã phiếu đã tạo (chặn tạo trùng trong phiên)
     const llS2SubmitButton = UI.h('button', {
-      class: 'btn-generate ll-submit-top', type: 'button',
+      class: 'btn-generate', type: 'button',
       onclick: async () => {
         llS2Status.innerHTML = '';
         const line = UI.h('div', { class: 'autoflow-line' });
@@ -1799,8 +2943,13 @@
         if (!llS2RegionSelect.value) miss.push('Vùng');
         if (!llS2EmailsInput.value.trim()) miss.push('Email nắm thông tin');
         if (!llRows.length) miss.push('ít nhất 1 địa chỉ khảo sát');
-        if (miss.length) { line.textContent = '✗ Thiếu: ' + miss.join(', '); line.classList.add('is-error'); return; }
+        if (miss.length) { line.textContent = '✗ Thiếu: ' + miss.join(', '); line.classList.add('is-error'); llS2Bar.reset(); llS2Bar.mark('check', 'err'); return; }
+        if (llS2Used.has(String(workId))) {
+          line.textContent = `✗ workId ${workId} đã tạo phiếu khảo sát ${llS2Used.get(String(workId))} — không tạo trùng. Chọn dịch vụ khác / chạy Bước 1 trước.`;
+          line.classList.add('is-error'); return;
+        }
         llS2SubmitButton.disabled = true;
+        llS2Bar.reset(); llS2Bar.mark('check', 'ok'); llS2Bar.mark('create', 'run'); llPipe.mark('b2', 'run');
         line.textContent = `⏳ Tạo phiếu yêu cầu khảo sát cho workId ${workId}…`;
         try {
           const resp = await api.generate('ll.create-survey-request', {
@@ -1813,12 +2962,15 @@
           });
           const d = resp.result.data;
           line.textContent = `✓ Tạo phiếu khảo sát ${d.registrationCode || ''} thành công (workId ${workId}).`;
+          llS2Used.set(String(workId), d.registrationCode || '?');
+          llS2Bar.mark('create', 'ok'); if (d.registrationCode) llS2Bar.mark('next', 'ok'); llPipe.mark('b2', 'ok');
           if (d.registrationCode) { s3.code.value = d.registrationCode; llEnsureStep3Lookups().catch(() => {}); }
           // Phiếu đã tạo → dọn danh sách địa chỉ để phiếu sau không gửi kèm dòng cũ.
           llRows.length = 0; llRenderRows();
         } catch (err) {
           line.textContent = '✗ Tạo phiếu khảo sát thất bại: ' + (err.message || err);
           line.classList.add('is-error');
+          llS2Bar.mark('create', 'err'); llPipe.mark('b2', 'err');
         } finally {
           llS2SubmitButton.disabled = false;
         }
@@ -1998,7 +3150,8 @@
         llS4.service.innerHTML = '';
         if (!llS4Services.size) { llS4.service.appendChild(opt('', '— không còn dịch vụ KS Thành công nào chưa tạo HĐ/PL —')); llS4RenderDeploy(null); llS4Info.textContent = ''; return; }
         llS4.service.appendChild(opt('', '— chọn loại dịch vụ —'));
-        [...llS4Services].forEach(([v, s]) => llS4.service.appendChild(opt(v, `${s.name} (${s.okRows.length} địa chỉ KS Thành công)`)));
+        [...llS4Services].forEach(([v, s]) => llS4.service.appendChild(opt(v, `${s.name} (${s.okRows.length} địa chỉ KS Thành công)`
+          + (LL_DEPLOY_UNSUPPORTED_TYPES[s.serviceType] ? ' — ⛔ Bước 5 triển khai chưa hỗ trợ' : ''))));
         llS4Info.textContent = `${llS4Services.size} dịch vụ đã có phiếu KS cuối cùng Thành công.`;
       } catch (err) { llS4.service.innerHTML = ''; llS4.service.appendChild(opt('', '✗ Tải dịch vụ lỗi')); llS4Info.textContent = '✗ ' + (err.message || err); }
     }
@@ -2021,26 +3174,31 @@
       bgd: UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 180px; display: inline-block;' }),
       cm: UI.h('input', { class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 180px; display: inline-block;' }),
     };
-    async function llRunAutoApprove(opportunityId) {
+    async function llRunAutoApprove(opportunityId, { stopAfterBgd = false } = {}) {
       const bgdEmail = toLoginEmail(llAuto.bgd.value.trim());
       const cmEmail = toLoginEmail(llAuto.cm.value.trim());
-      if (!bgdEmail || !cmEmail) { llS4Line('✗ Cần tài khoản BGĐ duyệt và CM duyệt.', true); return; }
+      if (!bgdEmail || !cmEmail) { llS4Line('✗ Cần tài khoản BGĐ duyệt và CM duyệt.', true); llS4Bar.mark('bgd', 'err'); return false; }
+      llS4Bar.mark('bgd', 'run');
       const bgdLine = llS4Line(`⏳ Đăng nhập BGĐ (${bgdEmail})…`);
       let bgdToken;
       try { bgdToken = (await getCachedOrFreshToken(bgdEmail)).token; bgdLine.textContent = `✓ Đăng nhập BGĐ thành công (${bgdEmail})`; }
-      catch (err) { bgdLine.textContent = '✗ Đăng nhập BGĐ lỗi: ' + (err.message || err); bgdLine.classList.add('is-error'); return; }
+      catch (err) { bgdLine.textContent = '✗ Đăng nhập BGĐ lỗi: ' + (err.message || err); bgdLine.classList.add('is-error'); llS4Bar.mark('bgd', 'err'); return false; }
       let regCodes = [];
       const apLine = llS4Line('⏳ Đang duyệt HĐ/PL bên BMS…');
       try {
         const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
         regCodes = resp.result.data.regCodes || [];
         apLine.textContent = `✓ BMS duyệt xong — CMR: ${regCodes.join(', ') || '(không có)'}`;
-      } catch (err) { apLine.textContent = '✗ Duyệt BMS lỗi: ' + (err.message || err); apLine.classList.add('is-error'); return; }
-      if (!regCodes.length) { llS4Line('⚠ Không tìm được Mã YC (CMR code) nào — dừng ở đây', true); return; }
+      } catch (err) { apLine.textContent = '✗ Duyệt BMS lỗi: ' + (err.message || err); apLine.classList.add('is-error'); llS4Bar.mark('bgd', 'err'); return false; }
+      if (!regCodes.length) { llS4Line('⚠ Không tìm được Mã YC (CMR code) nào — dừng ở đây', true); llS4Bar.mark('bgd', 'err'); return false; }
+      llS4Bar.mark('bgd', 'ok');
+      if (stopAfterBgd) { llS4Line('■ Dừng sau BGĐ duyệt (theo thanh "Chạy tới").'); return true; }
+      llS4Bar.mark('cm', 'run');
+      let cmOk = true;
       const cmLine = llS4Line(`⏳ Lấy new-CM token (${cmEmail})…`);
       let cmToken;
       try { cmToken = (await getCachedOrFreshNewCmToken(cmEmail)).token; cmLine.textContent = `✓ new-CM token OK (${cmEmail})`; }
-      catch (err) { cmLine.textContent = '✗ Lấy new-CM token lỗi: ' + (err.message || err); cmLine.classList.add('is-error'); return; }
+      catch (err) { cmLine.textContent = '✗ Lấy new-CM token lỗi: ' + (err.message || err); cmLine.classList.add('is-error'); llS4Bar.mark('cm', 'err'); return false; }
       let oldCmToken = null;
       const oldLine = llS4Line(`⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`);
       try { oldCmToken = (await getCachedOrFreshCmToken(cmEmail)).token; oldLine.textContent = `✓ old-CM token OK (${cmEmail})`; }
@@ -2054,8 +3212,10 @@
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'})`
             : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
           newCmDone = true;
+          // SM lưu appendixContractNo riêng (vd HNLL38265) ≠ số PL bên CM (HNLC01907-001) → điền số HĐ (contractNo khớp SM).
+          llS5AddCode(d.contractNo || d.subContractNo);
         } catch (err) {
-          line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err); line.classList.add('is-error');
+          line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err); line.classList.add('is-error'); cmOk = false;
           llS4Line('→ Record CHƯA bị khóa. Duyệt DEM tay trên new-CM rồi chạy lại.', false);
         }
         if (newCmDone && oldCmToken) {
@@ -2068,11 +3228,26 @@
           } catch (err) { syncLine.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (err.message || err); syncLine.classList.add('is-error'); }
         }
       }
+      llS4Bar.mark('cm', cmOk ? 'ok' : 'err');
+      return cmOk;
     }
 
+    // Làm tiếp cho YC đã gửi trước đó (vd lần trước dừng ở "Gửi YC"): BGĐ duyệt (+ CM nếu thanh chọn tới CM).
+    const llS4Resume = UI.h('button', {
+      class: 'btn-generate ll-add-btn', type: 'button', style: 'margin-top:8px',
+      onclick: async () => {
+        if (!llOppCode) { llS4Line('✗ Tra cứu Mã cơ hội trước.', true); return; }
+        llS4Resume.disabled = true; llS4Submit.disabled = true;
+        llS4Status.innerHTML = ''; llS4Bar.reset(); llS4Bar.markMany(['draft', 'charge', 'submit'], 'ok'); llPipe.mark('b4', 'run');
+        try {
+          const ok = await llRunAutoApprove(llOppCode, { stopAfterBgd: llS4Bar.stop() === 'bgd' });
+          llPipe.mark('b4', ok ? 'ok' : 'err');
+        } finally { llS4Resume.disabled = false; llS4Submit.disabled = false; }
+      },
+    }, '↻ Tiếp tục: BGĐ + CM duyệt các YC HĐ/PL đã gửi của cơ hội');
     // --- Tạo YCHD/PL: lưu nháp (đặt contractValue) → lưu cước chi tiết → gửi chính thức ---
     const llS4Submit = UI.h('button', {
-      class: 'btn-generate ll-add-btn', type: 'button',
+      class: 'btn-generate', type: 'button',
       onclick: async () => {
         llS4Status.innerHTML = '';
         const svc = llS4Services.get(llS4.service.value);
@@ -2088,6 +3263,9 @@
         if (!(Number(llS4.months.value) > 0)) { llS4Line(`✗ Nhập "${llS4MonthsLbl.textContent}" lớn hơn 0 (BMS bắt buộc).`, true); return; }
         const refCode = `${llOppCode}_${svc.registrationId}`;
         llS4Submit.disabled = true;
+        const stop4 = llS4Bar.stop();
+        llS4Bar.reset(); llPipe.mark('b4', 'run');
+        let cur4 = 'draft';
         try {
           const { token } = await getCachedOrFreshToken(llSaleEmail());
           const common = {
@@ -2100,8 +3278,12 @@
             techContactsJson: JSON.stringify(llTechGrp.values().filter((c) => Object.values(c).some(Boolean))),
           };
           const l1 = llS4Line('⏳ [1/3] Lưu nháp yêu cầu (đặt giá trị HĐ/PL)…');
+          llS4Bar.mark('draft', 'run');
           await api.generate('ll.insert-bms-registration', { ...common, isUpdateTemp: true });
           l1.textContent = `✓ [1/3] Đã lưu nháp — contractValue ${fmtVnd(fee + monthly)}`;
+          llS4Bar.mark('draft', 'ok');
+          if (stop4 === 'draft') { llS4Line('■ Dừng sau Lưu nháp (theo thanh "Chạy tới").'); llPipe.mark('b4', 'ok'); return; }
+          cur4 = 'charge'; llS4Bar.mark('charge', 'run');
           const l2 = llS4Line(`⏳ [2/3] Lưu cước chi tiết ${ticked.length} địa chỉ…`);
           const details = ticked.map((r) => ({
             registrationCode: r.row.registrationCode, initialFee: Number(r.initialEl.value || 0), totalAmt: Number(r.monthlyEl.value || 0),
@@ -2113,16 +3295,32 @@
             isIntegratedService: false, paymentTypeCode: llS4.payMethod.value === '1' ? '3901' : '3902', chargeCurrentDetailsJson: JSON.stringify(details),
           });
           l2.textContent = `✓ [2/3] Đã lưu cước chi tiết (${ticked.length} địa chỉ)`;
+          llS4Bar.mark('charge', 'ok');
+          if (stop4 === 'charge') { llS4Line('■ Dừng sau Lưu cước chi tiết (theo thanh "Chạy tới").'); llPipe.mark('b4', 'ok'); return; }
+          cur4 = 'submit'; llS4Bar.mark('submit', 'run');
           const l3 = llS4Line('⏳ [3/3] Gửi Yêu cầu tạo HĐ/PL lên BMS…');
           const d = (await api.generate('ll.insert-bms-registration', { ...common, isUpdateTemp: false })).result.data;
           l3.textContent = `✓ [3/3] Đã tạo Yêu cầu HĐ/PL trên BMS — ${d.refCode} · contractValue ${fmtVnd(d.contractValue)} · ${d.status}`;
-          if (llAuto.check.checked) await llRunAutoApprove(llOppCode);
+          llS4Bar.mark('submit', 'ok');
+          let ok4 = true;
+          if (stop4 === 'bgd' || stop4 === 'cm') { cur4 = 'bgd'; ok4 = await llRunAutoApprove(llOppCode, { stopAfterBgd: stop4 === 'bgd' }); }
+          else llS4Line('■ Dừng sau Gửi YC tạo HĐ/PL (theo thanh "Chạy tới") — chưa duyệt BGĐ/CM.');
+          llPipe.mark('b4', ok4 ? 'ok' : 'err');
+          if (ok4 && stop4 === 'cm') llPipe.mark('b5', null);
           llS4LoadServices().catch(() => {}); // dịch vụ vừa tạo xong biến khỏi dropdown
-        } catch (err) { llS4Line('✗ Tạo YCHĐ/PL lỗi: ' + (err.message || err), true); }
+        } catch (err) { llS4Line('✗ Tạo YCHĐ/PL lỗi: ' + (err.message || err), true); llS4Bar.mark(cur4, 'err'); llPipe.mark('b4', 'err'); }
         finally { llS4Submit.disabled = false; }
       },
     }, 'Tạo yêu cầu HĐ/PL (BMS)');
 
+    // Thanh "làm tới đâu" Bước 4: 3 giai đoạn tạo YC HĐ/PL + duyệt BGĐ + CM tạo HĐ/PL (thay checkbox Tự động duyệt).
+    const llS4Bar = llStageBar([
+      { key: 'draft', label: 'Lưu nháp YC (giá trị HĐ/PL)' },
+      { key: 'charge', label: 'Lưu cước chi tiết' },
+      { key: 'submit', label: 'Gửi YC tạo HĐ/PL (BMS)' },
+      { key: 'bgd', label: 'BGĐ duyệt' },
+      { key: 'cm', label: 'CM tạo HĐ/PL + sync BMS v2' },
+    ], { initial: 'cm' });
     const llFeePanel = UI.h('section', { class: 'll-panel' },
       UI.h('div', { class: 'll-panel-title' }, 'BMS · BƯỚC 2 — TẠO YÊU CẦU HĐ/PL'),
       field('Loại dịch vụ * (chỉ dịch vụ đã có phiếu KS cuối cùng Thành công)', llS4.service),
@@ -2153,20 +3351,20 @@
           UI.h('thead', null, UI.h('tr', null, UI.h('th', null, llS4CheckAll),
             ...['Mã PĐK', 'Địa chỉ', 'Liên hệ triển khai', 'Cước 1 lần'].map((x) => UI.h('th', null, x)), llS4ThMonthly)),
           llS4Body)),
-      UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0; border-top: 1px solid var(--ink-700); margin-top: 6px; flex-wrap: wrap;' },
-        llAuto.check,
-        UI.h('span', { class: 'lbl' }, 'Tự động duyệt BGĐ + CM ngay sau khi Tạo thành công'),
-        UI.h('span', { class: 'hint' }, '— hành động phê duyệt thật, mặc định tắt'),
-        UI.h('span', null, 'BGĐ duyệt:'), llAuto.bgd,
-        UI.h('span', null, '  CM duyệt:'), llAuto.cm),
-      UI.h('div', { class: 'll-panel-head' }, UI.h('span', null, ''), llS4Submit), // nút Tạo ở DƯỚI CÙNG
+      UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0 4px; border-top: 1px solid var(--ink-700); margin-top: 6px; flex-wrap: wrap;' },
+        UI.h('span', null, 'Tài khoản BGĐ duyệt:'), llAuto.bgd,
+        UI.h('span', null, '  CM duyệt:'), llAuto.cm,
+        UI.h('span', { class: 'hint' }, '— chọn tới "BGĐ duyệt"/"CM tạo HĐ/PL" là phê duyệt thật')),
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
+      llS4Bar.el,
+      llS4Submit, // nút ở DƯỚI CÙNG như Bước 1
+      llS4Resume,
       llS4Status);
 
     const llStep2Body = UI.h('div', { class: 'gen-body ll-step2' },
       UI.h('div', { class: 'll-step2-head' },
         UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 2'),
-        UI.h('h3', { class: 'll-step2-title' }, 'TẠO YÊU CẦU KHẢO SÁT'),
-        llS2SubmitButton),
+        UI.h('h3', { class: 'll-step2-title' }, 'TẠO YÊU CẦU KHẢO SÁT')),
       UI.h('div', { class: 'll-tags' }, llS2ServiceTag, llS2PriorityTag),
       field('workId (Công việc khảo sát ở bước 1)', llS2WorkIdInput),
       UI.h('section', { class: 'll-panel' },
@@ -2185,6 +3383,8 @@
               ...['STT', 'Mã PĐK', 'Loại khảo sát', 'Vùng kinh doanh', 'Chi nhánh', 'Địa chỉ khảo sát', 'Người liên hệ', 'Trạng thái', 'Thao tác']
                 .map((t) => UI.h('th', null, t)))),
             llS2TableBody))),
+      llS2Bar.el,
+      llS2SubmitButton, // nút ở DƯỚI CÙNG như Bước 1
       llS2Status);
 
     // ── LL bước 3: Duyệt phiếu khảo sát → Thành công (màn sm/v2/ll/surveys/:id) ─────────
@@ -2196,7 +3396,8 @@
     const s3 = {
       code: UI.h('input', { class: 'app-input', type: 'text', placeholder: 'HNDK002149 (tự điền sau bước 2, hoặc chọn ở danh sách Mã khảo sát dưới)' }),
       channelType: UI.h('select', { class: 'app-select' },
-        opt('', '— chọn loại khảo sát —'), ...S3_CHANNELS.map(([v, l]) => opt(v, l))),
+        opt('', '— chọn loại khảo sát —'), ...S3_CHANNELS.map(([v, l]) => opt(v, l)),
+        opt('ALL5', 'Tất cả loại — hiện từng phiếu (ONNET chọn đơn vị từng dòng; OFFNET = ISP Khác)')),
       approver: UI.h('input', { class: 'app-input', type: 'text', value: LL_APPROVER_USER }),
       port: UI.h('select', { class: 'app-select' }),
       cableReq: UI.h('select', { class: 'app-select' }),
@@ -2212,6 +3413,16 @@
       portInfo: UI.h('select', { class: 'app-select' }, ...['100', '1000', '10000'].map((x) => opt(x, x))),
     };
     s3.portInfo.value = '1000';
+    s3.stopAfter = UI.h('select', { class: 'app-select' },
+      opt('', 'Hết — chốt Thành công'), opt('service-info', 'Chỉ Thông tin dịch vụ'),
+      opt('supervision', 'Tới Giám sát (chưa chốt kết quả)'), opt('fail', 'Chốt Không thành công'));
+    // Thanh "làm tới đâu" Bước 3 — thay cho dropdown Chạy tới (dropdown giữ ẩn để giữ value).
+    const s3Bar = llStageBar([
+      { key: 'service-info', label: 'Thông tin dịch vụ' },
+      { key: 'supervision', label: 'Giám sát (Thuê bao · Access · Đối tác/PTS)' },
+      { key: '', label: 'Kết quả KS cuối = Thành công' },
+      { key: 'fail', label: 'hoặc: Chốt Không thành công', alt: true },
+    ], { selectEl: s3.stopAfter });
     const s3CableTypeField = field('Loại cáp *', s3.cableType);
     const s3Status = UI.h('div', { class: 'autoflow-status' });
     const s3AccUnitField = field('Access — Đơn vị *', s3.accUnit);
@@ -2261,6 +3472,17 @@
     // quả cuối cùng — xem LlApproveSurveyGenerator). ONNET → trả lại Hạ tầng FTI mặc định.
     function updateS3ChannelFields() {
       const isOffnet = s3.channelType.value === '6101' || s3.channelType.value === '6102';
+      const isAll5 = s3.channelType.value === 'ALL5';
+      if (!s3.subUnit.querySelector('option[value="ROTATE"]')) s3.subUnit.appendChild(opt('ROTATE', 'Theo từng phiếu (chọn ở danh sách Mã khảo sát)'));
+      const rot = s3.subUnit.querySelector('option[value="ROTATE"]');
+      rot.hidden = !isAll5; rot.disabled = !isAll5;
+      if (isAll5) {
+        s3AccUnitField.hidden = false; s3ConstructionPlanBlock.hidden = false; s3TechContactBlock.hidden = false; s3PartnerField.hidden = true;
+        s3.subUnit.value = 'ROTATE'; s3.subUnit.disabled = true;
+        [...s3.subUnit.options].forEach((o) => { if (o.value === '604') { o.hidden = true; o.disabled = true; } });
+        return;
+      }
+      if (s3.subUnit.value === 'ROTATE') s3.subUnit.value = '611';
       s3AccUnitField.hidden = isOffnet;
       s3ConstructionPlanBlock.hidden = isOffnet;
       s3TechContactBlock.hidden = !isOffnet;
@@ -2312,30 +3534,58 @@
         const r = await llGetRaw(`surveys?searchText=${encodeURIComponent(llOppCode)}&pageNumber=1&pageSize=200`);
         // Chỉ load phiếu "Chưa khảo sát" (finalStatusCode 202) — phiếu đã Đang khảo sát/Thành
         // công/Không thành công thì bỏ qua, tránh duyệt lại nhầm phiếu đã xử lý.
-        const items = (r.items || []).filter((it) => it.bms_Opportunity === llOppCode && it.channelTypeCode === ch
-          && it.finalStatusCode === '202');
-        if (!items.length) { s3CodesStatus.textContent = `Không có mã khảo sát "Chưa khảo sát" loại ${S3_CHANNELS.find((x) => x[0] === ch)?.[1] || ch} cho ${llOppCode}.`; return; }
-        s3CodesStatus.textContent = `${items.length} mã khảo sát — mặc định tick hết, bỏ tick nếu không muốn duyệt.`;
+        // ALL5 = "Tất cả loại": hiện TỪNG phiếu (mỗi phương án 1 dòng) — ONNET có ô chọn đơn vị riêng, điền sẵn theo
+        // thứ tự địa chỉ trong cùng phiếu ĐK: Hạ tầng FTI → TIN → PNC; OFFNET luôn ISP Khác (khoá).
+        const items = (r.items || []).filter((it) => it.bms_Opportunity === llOppCode && (ch === 'ALL5' || it.channelTypeCode === ch)
+          && it.finalStatusCode === '202')
+          .sort((x, y) => String(x.registrationCode).localeCompare(String(y.registrationCode)));
+        if (!items.length) { s3CodesStatus.textContent = `Không có mã khảo sát "Chưa khảo sát" loại ${ch === 'ALL5' ? 'nào' : (S3_CHANNELS.find((x) => x[0] === ch)?.[1] || ch)} cho ${llOppCode}.`; return; }
+        s3CodesStatus.textContent = `${items.length} phiếu khảo sát — mặc định tick hết; bỏ tick phiếu không muốn duyệt.`;
+        const all = UI.h('input', { type: 'checkbox', checked: true });
+        const rowCbs = [];
+        const syncAll = () => { const n = rowCbs.filter((c) => c.checked).length; all.checked = n === rowCbs.length; all.indeterminate = n > 0 && n < rowCbs.length; allLbl.textContent = `Tất cả (${n}/${rowCbs.length} phiếu)`; };
+        const allLbl = UI.h('span', { class: 'lbl' }, '');
+        all.addEventListener('change', () => { rowCbs.forEach((c) => { c.checked = all.checked; }); syncAll(); });
+        s3CodesBody.appendChild(UI.h('label', { class: 'll-check', style: 'font-weight:600;border-bottom:1px solid var(--ink-700);padding-bottom:6px;margin-bottom:4px' }, all, allLbl));
+        const onnetSeq = {};
+        const ROT = ['611', '602', '603'];
         items.forEach((it) => {
-          const cb = UI.h('input', { type: 'checkbox', checked: true, dataset: { code: it.registrationCode, id: String(it.id || '') } });
-          s3CodesBody.appendChild(UI.h('label', { class: 'll-check' }, cb,
-            UI.h('span', null, `${it.registrationCode} — ${it.finalStatusName || ''} — ${it.address || ''}`)));
+          const code = String(it.registrationCode);
+          const base = code.replace(/-\d{4}$/, '');
+          const isOff = it.channelTypeCode === '6101' || it.channelTypeCode === '6102';
+          const cb = UI.h('input', { type: 'checkbox', checked: true, dataset: { code } });
+          cb.addEventListener('change', syncAll);
+          rowCbs.push(cb);
+          let unitEl = null;
+          if (ch === 'ALL5') {
+            unitEl = UI.h('select', { class: 'app-select', style: 'max-width:170px;padding:2px 6px;height:auto', dataset: { unitFor: code } },
+              ...(isOff ? [opt('604', 'ISP Khác')] : [opt('611', 'Hạ tầng FTI'), opt('602', 'TIN'), opt('603', 'PNC')]));
+            if (isOff) unitEl.disabled = true;
+            else { const i = onnetSeq[base] = (onnetSeq[base] ?? -1) + 1; unitEl.value = ROT[i % 3]; }
+          }
+          const chName = LL_CH_NAMES[it.channelTypeCode] || it.channelTypeCode || '';
+          s3CodesBody.appendChild(UI.h('label', { class: 'll-check', style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap' }, cb,
+            UI.h('span', null, `${code} — ${chName}${ch === 'ALL5' ? '' : ' — ' + (it.finalStatusName || '')} — ${it.serviceTypeName || it.bms_ServiceTypeName || it.address || ''}`),
+            unitEl ? UI.h('span', { class: 'hint', style: 'margin-left:auto' }, 'Đơn vị:') : null, unitEl));
         });
+        syncAll();
       } catch (err) { s3CodesStatus.textContent = '✗ Tải mã khảo sát lỗi: ' + (err.message || err); }
     }
     s3.channelType.addEventListener('change', () => llLoadS3Codes().catch((e) => { s3CodesStatus.textContent = '✗ ' + (e.message || e); }));
     const s3Button = UI.h('button', {
-      class: 'btn-generate ll-submit-top', type: 'button',
+      class: 'btn-generate', type: 'button',
       onclick: async () => {
         s3Status.innerHTML = '';
         // Danh sách tick chọn (nếu đã load) ưu tiên hơn ô nhập tay — mỗi mã duyệt 1 lần gọi riêng.
         // Phiếu tick từ danh sách duyệt theo ID khảo sát (SM có hàng chục nghìn phiếu và ô tìm kiếm theo mã không lọc chặt →
-        // tra theo mã chỉ thấy được phiếu mới nhất); ô nhập tay vẫn dùng mã phiếu ĐK.
-        const checkedBoxes = [...s3CodesBody.querySelectorAll('input[type="checkbox"]:checked')];
+        // tra theo mã chỉ thấy được phiếu mới nhất); ô nhập tay vẫn dùng mã phiếu ĐK. Mỗi phiếu 1 lần, chạy LẦN LƯỢT.
+        const checkedBoxes = [...s3CodesBody.querySelectorAll('input[type="checkbox"]:checked')].filter((cb) => cb.dataset.code);
+        const unitOf = (code) => s3CodesBody.querySelector(`select[data-unit-for="${code}"]`)?.value || s3.subUnit.value;
         const manualCode = s3.code.value.trim();
-        const targets = checkedBoxes.length
+        const rawTargets = checkedBoxes.length
           ? checkedBoxes.map((cb) => ({ label: cb.dataset.code, key: cb.dataset.id || cb.dataset.code }))
           : (manualCode ? [{ label: manualCode, key: manualCode }] : []);
+        const targets = rawTargets.filter((x, i) => rawTargets.findIndex((y) => y.key === x.key) === i);
         const codes = targets.map((x) => x.label);
         const approver = s3.approver.value.trim();
         if (!codes.length || !approver) {
@@ -2348,7 +3598,9 @@
           return;
         }
         s3Button.disabled = true;
-        let s3AnyApproved = false;
+        const s3Keys = s3Bar.upTo();
+        s3Bar.reset(); s3Bar.markMany(s3Keys, 'run'); llPipe.mark('b3', 'run');
+        let s3AllOk = true;
         try {
           await llEnsureStep3Lookups();
           const email = toLoginEmail(approver);
@@ -2365,12 +3617,13 @@
                 portInterfaceCode: s3.port.value, cableRequestCode: s3.cableReq.value,
                 connectorStandardCode: s3.connector.value,
                 cableTypeRefId: s3.cableReq.value === '6001' ? s3.cableType.value : '',
-                subscriptionCode: s3.subUnit.value, accessCode: s3.accUnit.value,
+                subscriptionCode: unitOf(code), accessCode: s3.accUnit.value,
                 ring: s3.ring.value, switchOlt: s3.olt.value, portInfo: s3.portInfo.value,
                 technicalName: s3.technicalName.value.trim() || 'Nguyen Van Ky Thuat',
                 technicalPhoneNumber: s3.technicalPhoneNumber.value.trim() || '0900000000',
                 partnerId: s3PartnerIds().join(','),
                 groupPoint: s3.groupPoint.value.trim() || 'TD-AUTO-TEST',
+                stopAfter: s3.stopAfter.value,
               });
               // Lỗi thoáng qua (token hết hạn / CAS ticket) → tự lấy token mới và gọi lại 1 lần, không bắt bấm Duyệt lần 2.
               let resp;
@@ -2382,34 +3635,35 @@
                 resp = await api.generate('ll.approve-survey', approveParams(tok));
               }
               const list = resp.result.data.surveys || [];
-              const ok = list.filter((x) => /Thành công|Dừng sau|Đã xử lý hoàn tất/.test(x.status)).length;
-              if (list.some((x) => /Thành công|Đã xử lý hoàn tất/.test(x.status))) s3AnyApproved = true;
+              const ok = list.filter((x) => /Thành công|Không thành công|Dừng sau|Đã xử lý hoàn tất/.test(x.status)).length;
               line.textContent = `${ok === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length} khảo sát Thành công`;
-              if (ok !== list.length) line.classList.add('is-error');
+              if (ok !== list.length) { line.classList.add('is-error'); s3AllOk = false; }
               list.forEach((x) => s3Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') },
-                `• ${x.registrationCode || ''} (khảo sát `,
+                `• ${x.registrationCode || ''} ${llUnitLabel(x)}(khảo sát `,
                 UI.h('a', { href: `https://ftms-stag.fpt.net/sm/v2/ll/surveys/${x.surveyId}`, target: '_blank', rel: 'noopener noreferrer' }, String(x.surveyId)),
                 `): ${x.status}`)));
             } catch (err) {
               line.textContent = '✗ ' + code + ' duyệt lỗi: ' + (err.message || err);
-              line.classList.add('is-error');
+              line.classList.add('is-error'); s3AllOk = false;
             }
           }
-        } finally {
+        } catch (e) { s3AllOk = false; throw e; } finally {
+          s3Bar.markMany(s3Keys, s3AllOk ? 'ok' : 'err'); llPipe.mark('b3', s3AllOk ? 'ok' : 'err');
           s3Button.disabled = false;
-          // Đã có phiếu KS Thành công → nạp lại ngay "Loại dịch vụ" ở Bước 4 theo cơ hội đang mở (không phải tra cứu lại Mã cơ hội).
-          if (s3AnyApproved && llOppCode) llS4LoadServices().catch((e) => console.warn('Bước 4 tải lại dịch vụ lỗi', e));
+          // Bước 4 chỉ liệt kê dịch vụ có KS cuối cùng Thành công → nạp lại ngay, khỏi phải F5 + tra lại Mã cơ hội.
+          llS4LoadServices().catch(() => {});
         }
       },
     }, '✓ Duyệt → Thành công');
     const llStep3Body = UI.h('div', { class: 'gen-body ll-step2' },
       UI.h('div', { class: 'll-step2-head' },
         UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 3'),
-        UI.h('h3', { class: 'll-step2-title' }, 'DUYỆT PHIẾU KHẢO SÁT'),
-        s3Button),
+        UI.h('h3', { class: 'll-step2-title' }, 'DUYỆT PHIẾU KHẢO SÁT')),
       UI.h('div', { class: 'field-grid' },
         field('Loại khảo sát', s3.channelType, 'chọn để tải Mã khảo sát của cơ hội bên dưới'),
         field('Tài khoản duyệt *', s3.approver, 'cũng là NV kỹ thuật FTI follow')),
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
+      s3Bar.el,
       UI.h('section', { class: 'll-panel' },
         UI.h('div', { class: 'll-panel-title' }, 'MÃ KHẢO SÁT'),
         field('Mã cơ hội', s3.oppCode, 'danh sách Mã khảo sát dưới đây đang tải theo cơ hội này'),
@@ -2428,6 +3682,7 @@
         s3TechContactBlock,
         s3PartnerField,
         UI.h('div', { class: 'hint opp-lookup-status' }, 'Kết quả Thuê bao / Access / Core và Kết quả khảo sát cuối cùng đều = Thành công.')),
+      s3Button, // nút ở DƯỚI CÙNG như Bước 1
       s3Status);
 
     // ── LL bước 4: Tạo hợp đồng / phụ lục (UI placeholder — generic như iVoice/SM
@@ -2439,6 +3694,152 @@
         UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 4'),
         UI.h('h3', { class: 'll-step2-title' }, 'TẠO HỢP ĐỒNG / PHỤ LỤC')),
       llFeePanel); // BMS Bước 2 (cước + điều khoản + Tạo YCHD/PL + tự động duyệt BGĐ/CM) — đặt ở Bước 4
+
+    // ── LL Bước 5: Duyệt triển khai (SM /ll/deploys) — sau CM duyệt HĐ/PL, BMS tự sinh phiếu triển khai.
+    // Backend: ll.approve-deploy (chuỗi API bắt từ UI thật 2026-12-04: Thuê bao → Access → Cấu hình → FTI → Vật tư → Kết quả cuối).
+    const s5 = {
+      codes: UI.h('input', { class: 'app-input', type: 'text', placeholder: 'Số PL (SGLD…), số HĐ, mã phiếu ĐK (HNDK…) hoặc mã TK (HNTK…) — nhiều mã cách nhau dấu phẩy' }),
+      tech: UI.h('input', { class: 'app-input', type: 'text', value: 'linhntm50' }), // chuyennt5 bị DEPLOY_FTI_CONFIG_FORBIDDEN ở tab Thông số FTI
+      stopAfter: UI.h('select', { class: 'app-select' },
+        opt('', 'Hết — chốt Thành công'), opt('subscription', 'Chỉ Triển khai thuê bao'), opt('access', 'Tới Triển khai Access'),
+        opt('core', 'Tới Thông số cấu hình'), opt('fti', 'Tới Thông số FTI'), opt('materials', 'Tới Vật tư FTI (chưa chốt kết quả)')),
+    };
+    const s5Bar = llStageBar([
+      { key: 'subscription', label: 'Thuê bao (Hạ tầng FTI / TIN·PNC qua PTS)' },
+      { key: 'access', label: 'Access (Tổ FTI)' },
+      { key: 'core', label: 'Thông số cấu hình' },
+      { key: 'fti', label: 'Thông số FTI' },
+      { key: 'materials', label: 'Vật tư FTI' },
+      { key: '', label: 'Kết quả cuối = Thành công' },
+    ], { selectEl: s5.stopAfter });
+    const s5Status = UI.h('div', { class: 'autoflow-status' });
+    // Danh sách TỪNG phiếu triển khai của các HĐ/PL/mã ở ô trên (tick chọn) + ô "Tất cả".
+    const s5ListStatus = UI.h('div', { class: 'hint' }, '');
+    const s5ListBody = UI.h('div', { class: 'll-codes-list' });
+    const LL_DEP_UNIT = { 511: 'Hạ tầng FTI', 502: 'TIN', 503: 'PNC', 504: 'ISP Khác', 509: 'TIN/PNC' };
+    async function llS5LoadList() {
+      s5ListBody.innerHTML = '';
+      const codes = s5.codes.value.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
+      if (!codes.length) { s5ListStatus.textContent = 'Nhập HĐ/PL/mã phiếu ĐK rồi bấm "Tải danh sách phiếu".'; return; }
+      s5ListStatus.textContent = '⏳ Đang tải phiếu triển khai…';
+      try {
+        const rows = new Map();
+        for (const c of codes) {
+          const hd = c.replace(/-\d{3}$/, '');
+          const r = await llGetRaw(`deploys?searchText=${encodeURIComponent(hd)}&pageNumber=1&pageSize=200`);
+          (r.items || []).filter((it) => [it.contractNo, it.appendixContractNo, it.deployCode, it.registrationAddressCode].includes(c)
+            || it.contractNo === hd || String(it.registrationCode || '').startsWith(c) || String(it.registrationAddressCode || '').startsWith(c))
+            .forEach((it) => rows.set(it.deployCode, it));
+        }
+        const list = [...rows.values()].sort((a, b) => String(a.registrationAddressCode).localeCompare(String(b.registrationAddressCode)));
+        if (!list.length) { s5ListStatus.textContent = 'Chưa thấy phiếu triển khai nào (BMS sinh phiếu sau khi CM duyệt — chờ ít phút rồi tải lại).'; return; }
+        const all = UI.h('input', { type: 'checkbox', checked: true });
+        const allLbl = UI.h('span', { class: 'lbl' }, '');
+        const cbs = [];
+        const sync = () => { const live = cbs.filter((c) => !c.disabled); const n = live.filter((c) => c.checked).length; all.checked = n === live.length; all.indeterminate = n > 0 && n < live.length; allLbl.textContent = `Tất cả (${n}/${live.length} phiếu)`; };
+        all.addEventListener('change', () => { cbs.forEach((c) => { if (!c.disabled) c.checked = all.checked; }); sync(); });
+        s5ListBody.appendChild(UI.h('label', { class: 'll-check', style: 'font-weight:600;border-bottom:1px solid var(--ink-700);padding-bottom:6px;margin-bottom:4px' }, all, allLbl));
+        list.forEach((it) => {
+          const off = it.channelTypeCode === '6101' || it.channelTypeCode === '6102' || it.subscriptionCode === '504';
+          const done = it.finalStatusCode === '1';
+          const unsupported = off ? 'OFFNET/ISP Khác — cần nghiệm thu PL trên BMO' : null;
+          const cb = UI.h('input', { type: 'checkbox', checked: !done && !unsupported, dataset: { deploy: it.deployCode } });
+          if (done || unsupported) cb.disabled = true;
+          cb.addEventListener('change', sync); cbs.push(cb);
+          s5ListBody.appendChild(UI.h('label', { class: 'll-check' + (unsupported ? ' is-muted' : ''), style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' + (unsupported ? ';opacity:.6' : '') }, cb,
+            UI.h('span', null, `${it.deployCode} — ${it.registrationAddressCode} — ${LL_CH_NAMES[it.channelTypeCode] || it.channelTypeName || ''} · ${LL_DEP_UNIT[it.subscriptionCode] || it.subscriptionCode || '?'} — ${it.finalStatusName || ''}`
+              + (done ? ' ✓' : '') + (unsupported ? ` — ⛔ chưa hỗ trợ (${unsupported})` : ''))));
+        });
+        sync();
+        s5ListStatus.textContent = `${list.length} phiếu triển khai. Phiếu ⛔ là loại tool chưa hỗ trợ (không tick được); phiếu đã Thành công bỏ qua.`;
+      } catch (err) { s5ListStatus.textContent = '✗ Tải phiếu lỗi: ' + (err.message || err); }
+    }
+    const s5LoadBtn = UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => llS5LoadList() }, 'Tải danh sách phiếu');
+    const s5Button = UI.h('button', {
+      class: 'btn-generate', type: 'button',
+      onclick: async () => {
+        s5Status.innerHTML = '';
+        const ticked = [...s5ListBody.querySelectorAll('input[data-deploy]:checked')].map((c) => c.dataset.deploy);
+        const listLoaded = !!s5ListBody.querySelector('input[data-deploy]');
+        const codes = [...new Set(listLoaded ? ticked : s5.codes.value.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean))]; // mỗi mã 1 lần, chạy LẦN LƯỢT
+        const tech = s5.tech.value.trim();
+        if (listLoaded && !ticked.length) { s5Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ Chưa tick phiếu triển khai nào.')); return; }
+        if (!codes.length || !tech) {
+          s5Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ Cần Mã triển khai/HĐ/PL và Tài khoản kỹ thuật'));
+          return;
+        }
+        s5Button.disabled = true;
+        const s5Keys = s5Bar.upTo();
+        s5Bar.reset(); s5Bar.markMany(s5Keys, 'run'); llPipe.mark('b5', 'run');
+        let s5Ok = 0, s5Err = 0, s5Skip = 0;
+        try {
+          const email = toLoginEmail(tech);
+          let tok;
+          try { tok = (await getCachedOrFreshSmToken(email)).token; }
+          catch (e) { await getCachedOrFreshToken(email, { forceRefresh: true }); tok = (await getCachedOrFreshSmToken(email)).token; }
+          for (const code of codes) {
+            const line = UI.h('div', { class: 'autoflow-line' }, `⏳ Duyệt triển khai ${code}…`);
+            s5Status.appendChild(line);
+            try {
+              const params = (smToken) => ({ smToken, deployCode: code, stopAfter: s5.stopAfter.value });
+              let resp;
+              try { resp = await api.generate('ll.approve-deploy', params(tok)); }
+              catch (e1) {
+                if (/Không tìm thấy phiếu triển khai/.test(e1.message || '')) throw e1;
+                line.textContent = `⏳ ${code}: lỗi lần 1 (${e1.message || e1}) — đang thử lại…`;
+                await getCachedOrFreshToken(email, { forceRefresh: true });
+                tok = (await getCachedOrFreshSmToken(email)).token;
+                resp = await api.generate('ll.approve-deploy', params(tok));
+              }
+              const list = resp.result.data.deploys || [];
+              const unsup = list.filter((x) => /^Chưa hỗ trợ/.test(x.status)).length;
+              const ok = list.filter((x) => /^Thành công|^Dừng sau/.test(x.status)).length; // "Dừng: …" (chờ PTS…) = chưa xong
+              s5Ok += ok; s5Skip += unsup; s5Err += list.length - ok - unsup;
+              line.textContent = `${ok + unsup === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length - unsup} phiếu triển khai xong`
+                + (unsup ? ` · ${unsup} phiếu ⛔ loại dịch vụ chưa hỗ trợ` : '');
+              if (ok + unsup !== list.length) line.classList.add('is-error');
+              list.forEach((x) => s5Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') + (/^Chưa hỗ trợ/.test(x.status) ? ' is-muted' : '') },
+                /^Chưa hỗ trợ/.test(x.status) ? '⛔ ' : '• ',
+                UI.h('a', { href: `https://ftms-stag.fpt.net/sm/v2/ll/deploys/${x.registrationAddressCode}/${x.deployCode}`, target: '_blank', rel: 'noopener noreferrer' }, x.deployCode),
+                ` (${x.registrationAddressCode} · ${x.channelType || ''} · DV ${x.serviceTypeId || '?'}${x.unit ? ' · ' + (LL_UNIT_NAMES[x.unit] || x.unit) : ''}): ${x.status}`)));
+            } catch (err) {
+              line.textContent = '✗ ' + code + ': ' + (err.message || err);
+              line.classList.add('is-error'); s5Err++;
+            }
+          }
+        } finally {
+          const st5 = s5Err ? 'err' : (s5Ok ? 'ok' : 'skip');
+          llS5LoadList().catch(() => {});
+          s5Bar.markMany(s5Keys, st5); llPipe.mark('b5', st5);
+          s5Button.disabled = false;
+        }
+      },
+    }, '✓ Duyệt triển khai → Thành công');
+    const llStep5Body = UI.h('div', { class: 'gen-body ll-step2' },
+      UI.h('div', { class: 'll-step2-head' },
+        UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 5'),
+        UI.h('h3', { class: 'll-step2-title' }, 'DUYỆT TRIỂN KHAI')),
+      UI.h('div', { class: 'field-grid' },
+        field('Mã triển khai / HĐ / PL *', s5.codes, 'tự điền số PL sau khi CM duyệt ở Bước 4'),
+        field('Tài khoản kỹ thuật *', s5.tech)),
+      UI.h('section', { class: 'll-panel' },
+        UI.h('div', { class: 'll-panel-head' }, UI.h('div', { class: 'll-panel-title' }, 'PHIẾU TRIỂN KHAI'), s5LoadBtn),
+        s5ListStatus, s5ListBody),
+      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
+      s5Bar.el,
+      UI.h('div', { class: 'hint opp-lookup-status' },
+        'ONNET: Thuê bao (Hạ tầng FTI hoặc TIN/PNC — tool tự gửi PTS, tiếp nhận/phân công/cập nhật kết quả) → Access (Tổ FTI) → Thông số cấu hình → Thông số FTI → Vật tư FTI → Kết quả cuối = Thành công. '
+        + '⛔ Chưa hỗ trợ (tool bỏ qua, báo rõ): kênh OFFNET / ISP Khác (cần nghiệm thu PL trên BMO), FTTH, SDwan+FTTH, SD-WAN gói 40/70/120/200.'),
+      s5Button, // nút ở DƯỚI CÙNG như Bước 1
+      s5Status);
+    llPipe.target('b1', llSurveyBody); llPipe.target('b2', llStep2Body); llPipe.target('b3', llStep3Body);
+    llPipe.target('b4', llStep4Body); llPipe.target('b5', llStep5Body);
+    function llS5AddCode(c) {
+      if (!c) return;
+      const cur = s5.codes.value.split(/[,\s]+/).filter(Boolean);
+      if (!cur.includes(c)) s5.codes.value = [...cur, c].join(', ');
+      setTimeout(() => llS5LoadList().catch(() => {}), 4000); // BMS sinh phiếu triển khai sau khi CM duyệt
+    }
 
     // Gọi khi đổi dịch vụ / sau bước 1: cập nhật tag + rule + email mặc định, nạp lookup.
     function prepareLlStep2() {
@@ -2462,7 +3863,7 @@
     function currentServiceMeta() { return SERVICE_TYPES.find((t) => t.value === typeSelect.value); }
     // Dịch vụ SM nhóm Tổng đài đã tách bộ 4 file generator riêng → prefix type().
     // null = dùng bộ generic OnCallCX (sm.service-packs / sm.oncall-*).
-    const SM_DEDICATED_PREFIX = { 'tongdai-oncall': 'sm.tongdai-oncall', 'cloudcx': 'sm.cloudcx', 'oncx': 'sm.oncx' };
+    const SM_DEDICATED_PREFIX = { 'tongdai-oncall': 'sm.tongdai-oncall' };
     function smDedicatedPrefix() { return SM_DEDICATED_PREFIX[currentServiceMeta()?.value] || null; }
     // Thay cho cơ chế identity.onChange(fn) trước đây (khi còn 2 card
     // riêng, cần subscribe qua lại) — giờ mọi thứ cùng 1 scope nên gọi
@@ -2534,6 +3935,7 @@
         registrationIdInput.value = d.registrationId;
         refCodeInput.value = d.refCode;
         taxIdInput.value = d.taxId;
+        if (d.customerName) { smBookCustomerName = d.customerName; smCustomerNameInput.value = d.customerName; }
         const svcLabel = (currentServiceMeta()?.label || '').replace(' (SM)', '');
         oppLookupStatus.textContent = `✓ ${svcLabel ? svcLabel + ' · ' : ''}RefCode=${d.refCode}, KH=${d.customerId}, Mã số thuế=${d.taxId}`;
         if (pageKind === 'll') {
@@ -2567,8 +3969,7 @@
           fetchServiceId1800(saleEmail, d.registrationId).catch(() => {});
         } else if (svcVal === 'cskh' && d.registrationId) {
           fetchServiceIdCskh(saleEmail, d.registrationId).catch(() => {});
-        } else if (svcVal === 'oncallcx' || svcVal === 'tongdai-oncall'
-                   || svcVal === 'cloudcx' || svcVal === 'oncx') {
+        } else if (svcVal === 'oncallcx' || svcVal === 'tongdai-oncall') {
           prepareOncallcxOnLookup(saleEmail, d).catch(() => {});
         }
       } catch (err) {
@@ -2710,6 +4111,213 @@
     const phoneListBody = UI.h('div', { class: 'phone-list-body' },
       UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' }, 'Điền Tài khoản Sale + Mã số thuế KH để tự tìm số.'));
     const phoneStatus = UI.h('span', { class: 'hint' }, '');
+
+    // ── SM v2 phone booking state ────────────────────────────────────────────
+    let smBookCustomerName = '';  // populated from opportunity lookup (d.customerName)
+    let smAvailablePhones = [];   // phones from ivoice.sm-search-phone
+    const smSelectedPhones = new Map(); // phoneNumber → {phoneNumbers, price, typeNumber, isVoiceBrandName}
+    const smBookPhoneListBody = UI.h('div', { class: 'phone-list-body' },
+      UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' }, 'Bấm "Tải số từ SM" để xem số còn trong kho.'));
+    const smBookStatus = UI.h('div', { class: 'autoflow-status' });
+
+    const smSaleIdInput = UI.h('input', { class: 'app-input', type: 'number', value: '1000772803',
+      style: 'max-width: 140px; display: inline-block;' });
+    const smDeptIdInput = UI.h('input', { class: 'app-input', type: 'number', value: '6596',
+      style: 'max-width: 100px; display: inline-block;' });
+    const smDivCodeInput = UI.h('input', { class: 'app-input', type: 'text', value: 'FTIDCSMN',
+      style: 'max-width: 120px; display: inline-block;' });
+    const smCustomerNameInput = UI.h('input', { class: 'app-input', type: 'text',
+      placeholder: 'Tự điền từ Mã cơ hội — hoặc nhập tay',
+      style: 'flex: 1; display: inline-block;' });
+
+    function renderSmBookPhoneList() {
+      smBookPhoneListBody.innerHTML = '';
+      if (smAvailablePhones.length === 0) {
+        smBookPhoneListBody.appendChild(UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
+          'Không có số nào khả dụng.'));
+        return;
+      }
+      smAvailablePhones.forEach((row) => {
+        const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
+        const checked = smSelectedPhones.has(pn);
+        const checkbox = UI.h('input', {
+          type: 'checkbox',
+          checked,
+          onchange: (e) => {
+            if (e.target.checked) {
+              smSelectedPhones.set(pn, {
+                phoneNumbers: [pn],
+                price: row.price || 0,
+                proposedPrice: row.price || 0,
+                typeNumber: row.typeNumber ?? 99,
+                isVoiceBrandName: row.isVoiceBrandName || false,
+              });
+            } else {
+              smSelectedPhones.delete(pn);
+            }
+          },
+        });
+        const priceText = row.price ? `${Number(row.price).toLocaleString('vi-VN')}đ/tháng` : '0đ/tháng';
+        const typeBadge = (row.typeNumberName && row.typeNumberName !== 'Bình thường')
+          ? UI.h('span', { class: 'hint', style: 'color: var(--accent-warn, #e8a95c);' }, row.typeNumberName)
+          : null;
+        smBookPhoneListBody.appendChild(UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 3px 0;' },
+          checkbox,
+          UI.h('span', { class: 'mono' }, pn),
+          UI.h('span', { class: 'hint' }, priceText),
+          ...(typeBadge ? [typeBadge] : [])));
+      });
+    }
+
+    const autoBookPhoneButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding: 6px 16px; font-size: 13px; font-weight: 600; width: auto; background: var(--accent-green, #16a34a);',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        const taxCode = taxIdInput.value.trim();
+        const wardId = wardSelect.value;
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        if (!taxCode)   { UI.toast('error', 'Cần Mã số thuế — điền Mã cơ hội để tự tra'); return; }
+        if (!wardId)    { UI.toast('error', 'Chọn Phường/Xã trước'); return; }
+        const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
+        if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng để đăng ký'); return; }
+
+        autoBookPhoneButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const addLine = (txt, isErr = false) => {
+          const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt);
+          smBookStatus.appendChild(l);
+          return l;
+        };
+        const step = addLine('⏳ Đang tìm số trong kho SM (chưa có YCBS) và tạo đầu số…');
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
+          const resp = await api.generate('ivoice.sm-auto-book-phone', {
+            smToken,
+            taxCode,
+            customerName: customerNameVal,
+            cityId: Number(locationSelect.value) || 8,
+            wardId: String(wardId),
+            wardName,
+            street: locationNumberInput.value.trim() || '1 Nguyễn Trãi',
+            saleEmail,
+            saleId: Number(smSaleIdInput.value) || 1000772803,
+            departmentId: Number(smDeptIdInput.value) || 6596,
+            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
+          });
+          const d = resp.result.data;
+          if (d.success === false) {
+            step.textContent = '✗ Tạo đầu số thất bại: ' + (d.error || 'Không book được số');
+            step.classList.add('is-error');
+            if (d.rejected_samples?.length) {
+              addLine('Debug — raw phone JSON (để tìm field phân biệt):', true);
+              d.rejected_samples.slice(0, 2).forEach((s, i) =>
+                addLine(`  [${i}] ${JSON.stringify(s)}`, true));
+            }
+          } else {
+            step.textContent = `✓ Tạo đầu số thành công! YCBS: ${d.requestCode} (id=${d.requestId})`;
+            addLine(`📱 Số đã đăng ký: ${(d.phoneNumbers || []).join(', ')}`);
+            addLine('→ Kiểm tra SM v2 → Danh sách YCBS để xem trạng thái phê duyệt');
+          }
+        } catch (err) {
+          step.textContent = '✗ Tạo đầu số thất bại: ' + (err.message || err);
+          step.classList.add('is-error');
+        } finally {
+          autoBookPhoneButton.disabled = false;
+        }
+      },
+    }, 'Tạo đầu số');
+
+    const loadSmPhonesButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding: 6px 14px; font-size: 12px; width: auto;',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        loadSmPhonesButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const line = UI.h('div', { class: 'autoflow-line' }, '⏳ Đang tải số từ SM v2…');
+        smBookStatus.appendChild(line);
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const resp = await api.generate('ivoice.sm-search-phone', {
+            smToken, location: locationSelect.value,
+          });
+          smAvailablePhones = resp.result.data.phones || [];
+          smSelectedPhones.clear();
+          renderSmBookPhoneList();
+          line.textContent = `✓ Tìm thấy ${smAvailablePhones.length} số trong kho (tổng: ${resp.result.data.total ?? smAvailablePhones.length})`;
+          if (resp.result.data.rawSample) {
+            const pre = UI.h('pre', { style: 'font-size: 10px; margin: 4px 0; white-space: pre-wrap; color: var(--ink-300);' },
+              'rawSample fields: ' + JSON.stringify(resp.result.data.rawSample, null, 2));
+            smBookStatus.appendChild(pre);
+          }
+        } catch (err) {
+          line.textContent = '✗ Tải số SM thất bại: ' + (err.message || err);
+          line.classList.add('is-error');
+        } finally {
+          loadSmPhonesButton.disabled = false;
+        }
+      },
+    }, 'Tải số từ SM');
+
+    const bookSmPhoneButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding: 6px 14px; font-size: 12px; width: auto; background: var(--accent-blue, #2563eb);',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        const taxCode = taxIdInput.value.trim();
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        if (!taxCode) { UI.toast('error', 'Cần Mã số thuế — điền Mã cơ hội để tự tra'); return; }
+        if (smSelectedPhones.size === 0) { UI.toast('error', 'Chọn ít nhất 1 số điện thoại'); return; }
+        const wardId = wardSelect.value;
+        if (!wardId) { UI.toast('error', 'Chọn Phường/Xã trước'); return; }
+
+        const customerNameVal = smCustomerNameInput.value.trim() || smBookCustomerName;
+        if (!customerNameVal) { UI.toast('error', 'Điền Tên khách hàng để đăng ký'); return; }
+
+        bookSmPhoneButton.disabled = true;
+        smBookStatus.innerHTML = '';
+        const addSmLine = (txt) => {
+          const l = UI.h('div', { class: 'autoflow-line' }, txt);
+          smBookStatus.appendChild(l);
+          return l;
+        };
+
+        const items = [...smSelectedPhones.values()];
+        const numbers = items.flatMap(i => i.phoneNumbers).join(', ');
+        const step1 = addSmLine(`⏳ Đang đăng ký ${numbers}…`);
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const wardName = wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '';
+          const cityIdNum = Number(locationSelect.value) || 8;
+          const resp = await api.generate('ivoice.sm-book-phone', {
+            smToken,
+            items: JSON.stringify(items),
+            taxCode,
+            customerName: customerNameVal,
+            cityId: cityIdNum,
+            wardId: String(wardId),
+            wardName,
+            street: locationNumberInput.value.trim() || '1 Nguyễn Trãi',
+            saleEmail,
+            saleId: Number(smSaleIdInput.value) || 1000772803,
+            departmentId: Number(smDeptIdInput.value) || 6596,
+            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
+          });
+          const d = resp.result.data;
+          step1.textContent = `✓ Đăng ký thành công! YCBS: ${d.requestCode} (id=${d.requestId})`;
+          addSmLine(`📱 Số đã đăng ký: ${(d.phoneNumbers || items.flatMap(i => i.phoneNumbers)).join(', ')}`);
+          addSmLine('→ Kiểm tra trên SM v2 → Danh sách YCBS để xem trạng thái');
+        } catch (err) {
+          step1.textContent = '✗ Đăng ký thất bại: ' + (err.message || err);
+          step1.classList.add('is-error');
+        } finally {
+          bookSmPhoneButton.disabled = false;
+        }
+      },
+    }, 'Đăng ký số đã chọn');
 
     async function searchPhones() {
       const saleEmail = currentSaleEmail();
@@ -2880,7 +4488,7 @@
     // nên dùng thẳng opportunityCode làm keyword tra cứu, không cần chờ
     // response Tạo trả về Mã YC (chưa quan sát được response thành công
     // thật của InsertRegistration để biết field đó tên gì).
-    const autoApproveCheckbox = UI.h('input', { type: 'checkbox' });
+    const autoApproveCheckbox = UI.h('input', { type: 'checkbox', checked: true });
     // bmsAdminInput: account đăng nhập BMS legacy để thực thi CheckServiceIntegrate + InsertRegistration
     const bmsAdminInput = UI.h('input', { class: 'app-input', type: 'text', value: 'truongnv64', style: 'max-width: 180px; display: inline-block;' });
     // bgdApproverInput: override account BGĐ duyệt — để trống sẽ dùng bgdUsername từ server (registration.lookup)
@@ -3069,6 +4677,28 @@
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Số điện thoại'), phoneStatus),
         UI.h('div', { style: 'margin-top: 8px;' }, phoneListBody)),
+      UI.h('div', { class: 'd-block', style: 'border: 1px solid var(--ink-700); border-radius: 8px; padding: 12px; margin-top: 8px;' },
+        UI.h('div', { class: 'field-label', style: 'margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;' },
+          UI.h('span', { class: 'lbl' }, 'Đăng ký số điện thoại (SM v2)'),
+          UI.h('span', { class: 'hint' }, '— tạo YCBS trực tiếp trên SM portal')),
+        UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap: wrap; margin-bottom: 10px;' },
+          UI.h('span', { class: 'hint' }, 'Tên KH:'),
+          smCustomerNameInput),
+        UI.h('div', { style: 'margin-bottom: 8px;' },
+          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'flex-wrap: wrap; margin-bottom: 6px;' },
+            loadSmPhonesButton,
+            bookSmPhoneButton,
+            UI.h('span', { class: 'hint' }, '— hoặc:'),
+            autoBookPhoneButton),
+          UI.h('div', { style: 'margin-top: 6px;' }, smBookPhoneListBody)),
+        UI.h('details', { style: 'font-size: 12px;' },
+          UI.h('summary', { style: 'color: var(--ink-300); cursor: pointer; user-select: none;' }, 'Tham số SM (Sale ID / Dept / Division) — click để mở'),
+          UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'margin-top: 6px; flex-wrap: wrap;' },
+            UI.h('span', { class: 'hint' }, 'Sale ID:'), smSaleIdInput,
+            UI.h('span', { class: 'hint' }, 'Dept ID:'), smDeptIdInput,
+            UI.h('span', { class: 'hint' }, 'Division:'), smDivCodeInput,
+            UI.h('span', { class: 'hint' }, '— override khi Sale không phải ThiTLH'))),
+        smBookStatus),
       field('ListMember (JSON)', listMemberJsonInput, 'RefibbmembersId chưa rõ nguồn lấy — sửa tay theo Sale thật'),
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Liên hệ thu cước')),
@@ -3196,7 +4826,7 @@
     const maxCall1800 = UI.h('input', { class: 'app-input', type: 'number', value: '4' });
     const maxValue1800 = UI.h('input', { class: 'app-input', type: 'number', value: '2000000' });
     const status1800 = UI.h('div', { class: 'gen-log' });
-    const autoApprove1800 = UI.h('input', { type: 'checkbox' });
+    const autoApprove1800 = UI.h('input', { type: 'checkbox', checked: true });
     const bgdApprover1800Input = UI.h('input', {
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
@@ -3595,7 +5225,7 @@
         'Đã đổi Nền tảng/Đối tác — bấm "Tải số CSKH" lại.'));
     }));
 
-    const autoApproveCskh = UI.h('input', { type: 'checkbox' });
+    const autoApproveCskh = UI.h('input', { type: 'checkbox', checked: true });
     const bgdApproverCskhInput = UI.h('input', {
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
@@ -4030,11 +5660,15 @@
     }, 'Tải đầu số');
 
     const autoApproveOncall = UI.h('input', { type: 'checkbox', checked: true });
+    const autoCompleteDeployOncall = UI.h('input', { type: 'checkbox', checked: false });
     const bgdApproverOncallInput = UI.h('input', {
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
     const cmApproverOncallInput = UI.h('input', {
-      class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 160px; display: inline-block;',
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width: 160px; display: inline-block;',
+    });
+    const oncallDeployUser = UI.h('input', {
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;',
     });
 
     // Full approve flow CHUNG (BGĐ duyệt → new-CM/DEM execute → old-CM sync BMS v2)
@@ -4042,7 +5676,9 @@
     //   { bgdEmail, cmEmail, addLine, svcLabel }. Tái dùng generator chung:
     //   registration.approve-bms (BGĐ) · cskh.cm-execute (new-CM/DEM) · registration.approve-cm (sync).
     async function runSmAutoApprove(opportunityId, opts) {
-      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true } = opts;
+      const { bgdEmail, cmEmail, addLine, svcLabel, skipOldCm = true,
+              autoCompleteDeploy = false, deployUserEmail = null,
+              targetRegistrationId = 0 } = opts;
 
       // ── Bước 1: BGĐ duyệt ──────────────────────────────────────────────────
       const bgdLine = addLine();
@@ -4062,7 +5698,7 @@
       approveLine.textContent = `⏳ BGĐ duyệt YCHD ${svcLabel} (${opportunityId})…`;
       let regCodes = [];
       try {
-        const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
+        const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId, targetRegistrationId });
         regCodes = resp.result.data.regCodes || [];
         approveLine.textContent = `✓ BGĐ duyệt xong — CMR: ${regCodes.join(', ')}`;
       } catch (err) {
@@ -4105,6 +5741,7 @@
       }
 
       // ── Chạy từng CMR code ─────────────────────────────────────────────────
+      const contractNosForDeploy = [];
       for (const regCode of regCodes) {
         // new-CM execute: tạo HĐ, trigger DEM approval, sync DEM→BMS
         const execLine = addLine();
@@ -4117,6 +5754,7 @@
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
             : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'}`;
           newCmDone = true;
+          if (d.contractNo) contractNosForDeploy.push(d.contractNo);
         } catch (err) {
           execLine.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err);
           execLine.classList.add('is-error');
@@ -4139,14 +5777,69 @@
           }
         }
       }
+
+      // ── Bước 5: Hoàn tất phiếu triển khai (optional, ngưởi thực hiện = deployUser) ──
+      if (autoCompleteDeploy && deployUserEmail) {
+        const deployUserLine = addLine();
+        deployUserLine.textContent = `⏳ Lấy SM token người thực hiện (${deployUserEmail})…`;
+        let smToken;
+        try {
+          const resp = await api.generate('auth.get-sm-token-api', { username: deployUserEmail, password: DEFAULT_OTP_PASSWORD });
+          smToken = resp.result.data.accessToken || resp.result.data.smToken;
+          if (!smToken) throw new Error('response không có accessToken');
+          deployUserLine.textContent = `✓ SM token người thực hiện OK (${deployUserEmail})`;
+        } catch (err) {
+          deployUserLine.textContent = '✗ Lấy SM token lỗi (bỏ qua hoàn tất): ' + (err.message || err);
+          deployUserLine.classList.add('is-error');
+          return;
+        }
+
+        // Tìm deployCodes theo contractNo (lấy từ bước new-CM). API search = số HĐ ra chính xác.
+        if (contractNosForDeploy.length === 0) {
+          addLine().textContent = '⚠ Không có số HĐ từ bước new-CM → bỏ qua hoàn tất triển khai';
+          return;
+        }
+        for (const contractNo of contractNosForDeploy) {
+          const lookupLine = addLine();
+          lookupLine.textContent = `⏳ Tìm deployCode ${svcLabel} theo HĐ ${contractNo}…`;
+          let deployCodes = [];
+          try {
+            const r = await api.generate('sm.sd.list-deploys', { smToken, search: contractNo });
+            deployCodes = r.result.data.deployCodes || [];
+            lookupLine.textContent = `✓ Tìm thấy ${deployCodes.length} phiếu triển khai: ${deployCodes.join(', ')}`;
+          } catch (err) {
+            lookupLine.textContent = `✗ Lookup deploys lỗi: ` + (err.message || err);
+            lookupLine.classList.add('is-error');
+            continue;
+          }
+
+          for (const deployCode of deployCodes) {
+            const cLine = addLine();
+            cLine.textContent = `⏳ Hoàn tất phiếu triển khai ${deployCode}…`;
+            try {
+              const resp = await api.generate('sm.sd.complete-deploy', { smToken, deployCode });
+              const d = resp.result.data;
+              cLine.textContent = d.skipped
+                ? `✓ ${deployCode} đã hoàn tất trước — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`
+                : `✓ ${deployCode} HOÀN TẤT — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'} (${d.resultName})`;
+            } catch (err) {
+              cLine.textContent = `✗ Hoàn tất ${deployCode} lỗi: ` + (err.message || err);
+              cLine.classList.add('is-error');
+            }
+          }
+        }
+      }
     }
 
     // Wrapper giữ tương thích form OnCallCX (đọc input approver của form oncall).
-    async function runOncallcxAutoApprove(opportunityId) {
+    async function runOncallcxAutoApprove(opportunityId, targetRegistrationId) {
       return runSmAutoApprove(opportunityId, {
         bgdEmail: toLoginEmail(bgdApproverOncallInput.value.trim()),
         cmEmail: toLoginEmail(cmApproverOncallInput.value.trim()),
         addLine: addLineOncallcx, svcLabel: 'OnCallCX',
+        autoCompleteDeploy: autoCompleteDeployOncall.checked,
+        deployUserEmail: toLoginEmail(oncallDeployUser.value.trim()),
+        targetRegistrationId: targetRegistrationId || 0,
       });
     }
 
@@ -4235,8 +5928,6 @@
           const SM_INSERT_GEN = {
             'oncallcx': 'sm.oncallcx.insert-registration',
             'tongdai-oncall': 'sm.tongdai-oncall.insert-registration',
-            'cloudcx': 'sm.cloudcx.insert-registration',
-            'oncx': 'sm.oncx.insert-registration',
           };
           const genType = SM_INSERT_GEN[meta.value] || 'sm.tongdai.insert-registration';
           const resp = await api.generate(genType, {
@@ -4279,7 +5970,7 @@
           }
           UI.toast('success', `Tạo YCHD ${svcLabel} ✓`);
           if (autoApproveOncall.checked) {
-            await runOncallcxAutoApprove(opportunityId);
+            await runOncallcxAutoApprove(opportunityId, registrationId);
           }
         } catch (err) {
           const l = addLineOncallcx();
@@ -4367,6 +6058,11 @@
         UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
           field('BGĐ duyệt', bgdApproverOncallInput),
           field('CM ghi nhận', cmApproverOncallInput))),
+      UI.h('label', { class: 'd-block', style: 'margin-top: 10px;' },
+        UI.h('div', { class: 'hint', style: 'margin-bottom: 6px;' },
+          autoCompleteDeployOncall, ' Tick triển khai hoàn tất (sau DEM/CM → Phân công + Cấu hình + Gửi nghiệm thu + Hoàn tất phiếu triển khai)'),
+        UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
+          field('Người thực hiện triển khai', oncallDeployUser))),
       statusOncallcx);
     // ── end OnCallCX form ───────────────────────────────────────────────────────
 
@@ -4452,9 +6148,11 @@
     const sdTechName  = UI.h('input', { class: 'app-input', type: 'text', value: 'qc' });
     const sdTechEmail = UI.h('input', { class: 'app-input', type: 'text', placeholder: 'email kỹ thuật' });
     const sdTechPhone = UI.h('input', { class: 'app-input', type: 'text', value: '0345855458' });
-    const autoApproveSd = UI.h('input', { type: 'checkbox' });
+    const autoApproveSd = UI.h('input', { type: 'checkbox', checked: true });
+    const autoCompleteDeploySd = UI.h('input', { type: 'checkbox', checked: false });
     const sdBgdApprover = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width:160px;display:inline-block;' });
     const sdCmApprover  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
+    const sdDeployUser  = UI.h('input', { class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width:160px;display:inline-block;' });
     const statusSd = UI.h('div', { class: 'gen-status' });
     function addLineSd() { const p = UI.h('p', { class: 'log-line' }); statusSd.appendChild(p); return p; }
     const sdHint = UI.h('div', { class: 'hint', style: 'margin-bottom:8px;' }, '');
@@ -4544,7 +6242,6 @@
             'sm-azure':        'sm.azure.insert-registration',
             'sm-office365':    'sm.office365.insert-registration',
             'sm-window365':    'sm.windows365.insert-registration',
-            'sm-xinhxinh':     'sm.xinhxinh.insert-registration',
             'sm-sdwan':        'sm.sdwan.insert-registration',
             'sm-autocall':     'sm.autocall.insert-registration',
             'sm-higiocloud':   'sm.higio.insert-registration',
@@ -4593,6 +6290,9 @@
               bgdEmail: toLoginEmail(sdBgdApprover.value.trim()),
               cmEmail: toLoginEmail(sdCmApprover.value.trim()),
               addLine: addLineSd, svcLabel: meta.label,
+              autoCompleteDeploy: autoCompleteDeploySd.checked,
+              deployUserEmail: toLoginEmail(sdDeployUser.value.trim()),
+              targetRegistrationId: registrationId,
             });
           }
         } catch (err) {
@@ -4635,6 +6335,11 @@
         UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
           field('BGĐ duyệt', sdBgdApprover),
           field('DEM/CM ghi nhận', sdCmApprover))),
+      UI.h('label', { class: 'd-block', style: 'margin-top: 10px;' },
+        UI.h('div', { class: 'hint', style: 'margin-bottom: 6px;' },
+          autoCompleteDeploySd, ' Tick triển khai hoàn tất (sau DEM/CM → Phân công + Hoàn tất phiếu triển khai, lấy số HĐ)'),
+        UI.h('div', { class: 'field-grid-3', style: 'margin-top: 6px;' },
+          field('Người thực hiện triển khai', sdDeployUser))),
       statusSd);
     // ── end SD generic form ──────────────────────────────────────────────────────
 
@@ -4853,34 +6558,54 @@
           const step2Line = addLine();
           step2Line.textContent = `⏳ [3/3] Đang gọi InsertRegistration (Bước 3 "Tạo") cho ${refCode}…`;
           try {
-            const resp = await api.generate('ivoice.insert-registration', {
-              cookieHeader: bmsCookieHeader, bearerToken,
-              opportunityCode, registrationId, customerId,
-              serviceGroup: meta.serviceGroup,
-              serviceType: meta.serviceType,
-              typeContract: meta.typeDocContract,
-              typeContractCategory: typeContractCategoryInput.value.trim(),
-              location: locationSelect.value,
-              paymentMethod: paymentMethodInput.value.trim(),
-              limitCreditDay: limitCreditDayInput.value.trim(),
-              feeContract: feeContractInput.value.trim(),
-              monthlyFeeContract: monthlyFeeContractInput.value.trim(),
-              dateContractMonth: dateContractMonthInput.value.trim(),
-              contractValue: contractValueInput.value.trim(),
-              notes: notesInput.value.trim(),
-              description: descriptionInput.value.trim(),
-              listMemberJson, listBillingContactJson, techRegistrationsJson, listDeploymentJson,
-            });
-            const response = resp.result.data.response;
-            if (looksLikeFailureResponse(response)) {
-              step2Line.textContent = `✗ [3/3] InsertRegistration THẤT BẠI (server trả lỗi nghiệp vụ) — ${responseFailureMessage(response)} — response: ${JSON.stringify(response)}`;
-              step2Line.classList.add('is-error');
-              UI.toast('error', 'InsertRegistration thất bại: ' + responseFailureMessage(response));
-            } else {
-              step2Line.textContent = `✓ [3/3] InsertRegistration xong — response: ${JSON.stringify(response)}`;
+            // phone dùng BMS v2 endpoint (POST /registration/{id}) để tránh CM_VALIDATION_FAILED khi BGĐ duyệt.
+            // Các dịch vụ khác (1900...) vẫn dùng legacy form endpoint.
+            const useV2 = meta.value === 'phone';
+            const resp = useV2
+              ? await api.generate('ivoice.insert-registration-v2', {
+                  bearerToken,
+                  opportunityCode, registrationId,
+                  serviceType: Number(meta.serviceType),
+                  location: Number(locationSelect.value),
+                  paymentMethod: Number(paymentMethodInput.value.trim()),
+                  limitCreditDay: Number(limitCreditDayInput.value.trim()),
+                  feeContract: Number(feeContractInput.value.trim()),
+                  monthlyFeeContract: Number(monthlyFeeContractInput.value.trim()),
+                  dateContractMonth: Number(dateContractMonthInput.value.trim()),
+                  listMemberJson, listBillingContactJson, techRegistrationsJson, listDeploymentJson,
+                })
+              : await api.generate('ivoice.insert-registration', {
+                  cookieHeader: bmsCookieHeader, bearerToken,
+                  opportunityCode, registrationId, customerId,
+                  serviceGroup: meta.serviceGroup,
+                  serviceType: meta.serviceType,
+                  typeContract: meta.typeDocContract,
+                  typeContractCategory: typeContractCategoryInput.value.trim(),
+                  location: locationSelect.value,
+                  paymentMethod: paymentMethodInput.value.trim(),
+                  limitCreditDay: limitCreditDayInput.value.trim(),
+                  feeContract: feeContractInput.value.trim(),
+                  monthlyFeeContract: monthlyFeeContractInput.value.trim(),
+                  dateContractMonth: dateContractMonthInput.value.trim(),
+                  contractValue: contractValueInput.value.trim(),
+                  notes: notesInput.value.trim(),
+                  description: descriptionInput.value.trim(),
+                  listMemberJson, listBillingContactJson, techRegistrationsJson, listDeploymentJson,
+                });
+            if (useV2) {
+              step2Line.textContent = `✓ [3/3] InsertRegistration xong (BMS v2) — ${resp.result.data.status}`;
               UI.toast('success', `Tạo HĐ/PL ✓ — ${refCode}`);
-              if (autoApproveCheckbox.checked) {
-                await runAutoApprove(opportunityCode);
+              if (autoApproveCheckbox.checked) await runAutoApprove(opportunityCode);
+            } else {
+              const response = resp.result.data.response;
+              if (looksLikeFailureResponse(response)) {
+                step2Line.textContent = `✗ [3/3] InsertRegistration THẤT BẠI (server trả lỗi nghiệp vụ) — ${responseFailureMessage(response)} — response: ${JSON.stringify(response)}`;
+                step2Line.classList.add('is-error');
+                UI.toast('error', 'InsertRegistration thất bại: ' + responseFailureMessage(response));
+              } else {
+                step2Line.textContent = `✓ [3/3] InsertRegistration xong — response: ${JSON.stringify(response)}`;
+                UI.toast('success', `Tạo HĐ/PL ✓ — ${refCode}`);
+                if (autoApproveCheckbox.checked) await runAutoApprove(opportunityCode);
               }
             }
           } catch (err) {
@@ -4903,12 +6628,14 @@
       footer.innerHTML = '';
       if (pageKind === 'll') {
         const sv = currentLlSurvey();
+        body.appendChild(llPipe.el);
         if (sv && sv.pending) {
           // Đã có work khảo sát → bỏ Bước 1, vào thẳng Bước 2 với workId có sẵn.
           llS2WorkIdInput.value = sv.workId;
           body.appendChild(llStep2Body);
           body.appendChild(llStep3Body);
           body.appendChild(llStep4Body);
+          body.appendChild(llStep5Body);
           llEnsureStep3Lookups().catch(() => {});
           prepareLlStep2();
           // Work có sẵn: loại dịch vụ (rule băng thông/loại khảo sát) lấy từ integrated-info của LL.
@@ -4925,8 +6652,15 @@
           body.appendChild(llStep2Body);
           body.appendChild(llStep3Body);
           body.appendChild(llStep4Body);
+          body.appendChild(llStep5Body);
           llEnsureStep3Lookups().catch(() => {});
           prepareLlStep2();
+        } else if (llSurveys.size === 0 && typeSelect.options.length) {
+          // Cơ hội đã tạo phiếu cho mọi dịch vụ (dropdown trống) → vẫn cho Duyệt phiếu (B3) + Tạo HĐ/PL (B4).
+          body.appendChild(llStep3Body);
+          body.appendChild(llStep4Body);
+          body.appendChild(llStep5Body);
+          llEnsureStep3Lookups().catch(() => {});
         }
       } else if (!meta || !meta.supported) {
         body.appendChild(unsupportedBody);
@@ -4944,8 +6678,7 @@
         cskhDeploySlot.appendChild(sharedDeploySection);
         body.appendChild(formCskhBody);
         footer.appendChild(submitCskhButton);
-      } else if (meta.value === 'oncallcx' || meta.value === 'tongdai-oncall'
-                 || meta.value === 'cloudcx' || meta.value === 'oncx') {
+      } else if (meta.value === 'oncallcx' || meta.value === 'tongdai-oncall') {
         submitOncallcxButton.textContent = `Tạo YCHD ${meta.label.replace(' (SM)', '')}`;
         body.appendChild(formOncallcxBody);
         footer.appendChild(submitOncallcxButton);

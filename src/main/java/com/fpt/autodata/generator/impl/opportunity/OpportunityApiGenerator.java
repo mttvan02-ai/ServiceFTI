@@ -173,8 +173,8 @@ public class OpportunityApiGenerator implements Generator {
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
-        String url = baseUrl.replaceAll("/$", "") + "/opportunities";
-        trace(log, "POST " + url);
+        String baseUrlClean = baseUrl.replaceAll("/$", "");
+        String url = baseUrlClean + "/opportunities";
 
         String body;
         try {
@@ -186,14 +186,55 @@ public class OpportunityApiGenerator implements Generator {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .build();
-        HttpRequest request = HttpRequest.newBuilder()
+        String bmsOrigin = "https://ftms-stag.fpt.net";
+
+        // ── Bước 1: POST /opportunities/validate → lấy X-Flow-Token từ response header ──
+        // BMS frontend gọi validate trước, server trả X-Flow-Token trong header,
+        // frontend lưu vào Map rồi gửi kèm POST /opportunities (UI_FLOW_TOKEN_INVALID).
+        String flowToken = null;
+        String validateUrl = baseUrlClean + "/opportunities/validate";
+        trace(log, "POST " + validateUrl + " (lấy X-Flow-Token)");
+        try {
+            HttpRequest validateReq = HttpRequest.newBuilder()
+                    .uri(URI.create(validateUrl))
+                    .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Accept-Language", "vi")
+                    .header("Authorization", "Bearer " + bearerToken)
+                    .header("Content-Type", "application/json")
+                    .header("Origin", bmsOrigin)
+                    .header("Referer", bmsOrigin + "/bmsv2/opportunity/create")
+                    .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+                    .build();
+            HttpResponse<String> validateResp = client.send(validateReq, HttpResponse.BodyHandlers.ofString());
+            trace(log, "validate -> HTTP " + validateResp.statusCode());
+            // Token nằm trong response header "x-flow-token" (lowercase per HTTP/2)
+            flowToken = validateResp.headers().firstValue("x-flow-token")
+                    .or(() -> validateResp.headers().firstValue("X-Flow-Token"))
+                    .orElse(null);
+            trace(log, "X-Flow-Token: " + (flowToken != null ? flowToken : "(không có trong response header)"));
+        } catch (Exception e) {
+            trace(log, "validate call lỗi (bỏ qua, thử tiếp): " + e.getMessage());
+        }
+
+        // ── Bước 2: POST /opportunities với X-Flow-Token ────────────────────────────────
+        trace(log, "POST " + url);
+        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(url))
                 .timeout(Duration.ofSeconds(properties.getApi().getTimeoutSeconds()))
                 .header("Accept", "application/json, text/plain, */*")
+                .header("Accept-Language", "vi")
                 .header("Authorization", "Bearer " + bearerToken)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body))
-                .build();
+                .header("Origin", bmsOrigin)
+                .header("Referer", bmsOrigin + "/bmsv2/opportunity/create")
+                .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .header("X-Requested-With", "XMLHttpRequest");
+        if (flowToken != null) {
+            reqBuilder.header("X-Flow-Token", flowToken);
+        }
+        HttpRequest request = reqBuilder.POST(HttpRequest.BodyPublishers.ofString(body)).build();
 
         HttpResponse<String> response;
         try {
