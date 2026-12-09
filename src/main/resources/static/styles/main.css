@@ -360,6 +360,10 @@ code, pre, .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; }
 }
 .autoflow-line { color: var(--ink-300); }
 .autoflow-line.is-error { color: var(--coral-400); }
+.gen-status, .gen-log {
+  padding: 4px 12px 10px; display: grid; gap: 4px;
+  font-family: 'JetBrains Mono', monospace; font-size: 11px;
+}
 
 /* ---------- toast ---------- */
 .app-toast {

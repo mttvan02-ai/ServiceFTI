@@ -1,4 +1,4 @@
-package com.fpt.autodata.generator.impl.service.sm.sdwan;
+package com.fpt.autodata.generator.impl.service.sm.sd;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;

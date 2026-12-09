@@ -1,4 +1,4 @@
-package com.fpt.autodata.generator.impl.service.sm.oncallcx;
+package com.fpt.autodata.generator.impl.service.sm.oncall;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
