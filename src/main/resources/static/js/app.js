@@ -5430,6 +5430,12 @@
     }
 
     async function run1800AutoApprove(opportunityId) {
+      const svcMeta = currentServiceMeta();
+      const svcLabel = svcMeta?.label || '1800';
+      // voice1800 và voice1900 dùng cùng BMS endpoint nhưng type khác nhau
+      const approveType = svcMeta?.value === '1900' ? 'voice1900.approve-registration' : 'voice1800.approve-registration';
+      const cmType      = svcMeta?.value === '1900' ? 'voice1900.cm-execute'           : 'voice1800.cm-execute';
+
       // Bước 1: BGĐ duyệt — dùng account từ ô "BGĐ duyệt", KHÔNG dùng sale token
       const bgdEmail = toLoginEmail(bgdApprover1800Input.value.trim());
       const bgdLine = addLine1800();
@@ -5446,10 +5452,10 @@
       }
 
       const approveLine = addLine1800();
-      approveLine.textContent = `⏳ BGĐ duyệt YCHD 1800 (${opportunityId})…`;
+      approveLine.textContent = `⏳ BGĐ duyệt YCHD ${svcLabel} (${opportunityId})…`;
       let regCodes = [];
       try {
-        const resp = await api.generate('voice1800.approve-registration', { bearerToken: bgdToken, opportunityId });
+        const resp = await api.generate(approveType, { bearerToken: bgdToken, opportunityId });
         regCodes = resp.result.data.regCodes || [];
         approveLine.textContent = `✓ BGĐ duyệt xong — CMR: ${regCodes.join(', ')}`;
       } catch (err) {
@@ -5494,10 +5500,10 @@
       for (const regCode of regCodes) {
         // Bước A: new-CM
         const line = addLine1800();
-        line.textContent = `⏳ new-CM thực hiện YCHD 1800 ${regCode}…`;
+        line.textContent = `⏳ new-CM thực hiện YCHD ${svcLabel} ${regCode}…`;
         let newCmDone = false;
         try {
-          const resp = await api.generate('voice1800.cm-execute', { cmToken, regCode });
+          const resp = await api.generate(cmType, { cmToken, regCode });
           const d = resp.result.data;
           line.textContent = d.skipped
             ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
