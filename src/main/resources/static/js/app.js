@@ -5024,11 +5024,24 @@
     let selected1800Phone = null; // { phoneNumber, subcriberCharge }
     let book1800AvailPhones = []; // phones from sm-search-phone for YCBS booking
     const book1800SelectedPhones = new Map(); // key=phoneNumber, value=item for sm-book-phone
+    let book1800Page = 1;
+    let book1800TotalPages = 1;
+    let book1800Total = 0;
+    let book1800PageSize = 25;
     const book1800SectionLabel = UI.h('span', null, 'Đặt chỗ số 1800 (YCBS)');
     const book1800Status = UI.h('div', { class: 'gen-log', style: 'margin-top:4px;' });
-    const book1800PhoneListBody = UI.h('div', { style: 'max-height:160px;overflow-y:auto;margin-top:6px;' });
+    const book1800PhoneListBody = UI.h('div', {});
+    const book1800PaginationBar = UI.h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;' });
+    let book1800PrefixDebounce = null;
     const book1800PrefixInput = UI.h('input', { class: 'app-input', type: 'text',
       placeholder: 'Lọc số (vd: 18001...) — để trống = tất cả', style: 'flex:1;display:inline-block;' });
+    book1800PrefixInput.addEventListener('input', () => {
+      clearTimeout(book1800PrefixDebounce);
+      book1800PrefixDebounce = setTimeout(() => { book1800Page = 1; loadBook1800Phones(); }, 500);
+    });
+    book1800PrefixInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { clearTimeout(book1800PrefixDebounce); book1800Page = 1; loadBook1800Phones(); }
+    });
     const phone1800ListBody = UI.h('div', { class: 'phone-list-body' },
       UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
         'Bấm "Tải đầu số" để xem danh sách đầu số khả dụng.'));
@@ -5100,14 +5113,16 @@
         'Đã đổi vùng miền — bấm "Tải đầu số" lại.'));
       book1800AvailPhones = [];
       book1800SelectedPhones.clear();
+      book1800Page = 1; book1800Total = 0; book1800TotalPages = 1;
       renderBook1800PhoneList();
+      book1800PaginationBar.innerHTML = '';
     });
 
     function renderBook1800PhoneList() {
       book1800PhoneListBody.innerHTML = '';
       if (book1800AvailPhones.length === 0) {
-        book1800PhoneListBody.appendChild(UI.h('p', { style: 'color:var(--ink-300);margin:4px 0;font-size:12px;' },
-          'Chưa có số — bấm "Tải số kho" để lấy danh sách.'));
+        book1800PhoneListBody.appendChild(UI.h('p', { class: 'autoflow-line', style: 'color:var(--ink-300);margin:4px 0;' },
+          'Chưa có số — bấm "Tải số" để lấy danh sách.'));
         return;
       }
       const allChecked = book1800AvailPhones.every(r => book1800SelectedPhones.has(r._pn));
@@ -5122,7 +5137,7 @@
       });
       book1800PhoneListBody.appendChild(UI.h('label', {
         style: 'display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid var(--ink-700);margin-bottom:4px;cursor:pointer;'
-      }, allCb, UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả (${book1800AvailPhones.length} số)`)));
+      }, allCb, UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả trang này (${book1800AvailPhones.length} số)`)));
       book1800AvailPhones.forEach(r => {
         const cb = UI.h('input', { type: 'checkbox', checked: book1800SelectedPhones.has(r._pn),
           onchange: (e) => {
@@ -5139,52 +5154,91 @@
       });
     }
 
+    function renderBook1800Pagination() {
+      book1800PaginationBar.innerHTML = '';
+      if (book1800TotalPages <= 0) return;
+      const btnStyle = (active) => `cursor:pointer;padding:2px 8px;border-radius:4px;border:1px solid ${active?'var(--accent-green,#4ade80)':'#4b5563'};background:${active?'transparent':'#374151'};color:${active?'var(--accent-green,#4ade80)':'#e5e7eb'};font-weight:${active?'700':'400'};font-size:12px;`;
+      const btn = (label, page, active=false, disabled=false) => {
+        const el = UI.h('button', { type:'button', style: btnStyle(active), disabled }, label);
+        if (!disabled) el.addEventListener('click', () => { book1800Page = page; loadBook1800Phones(); });
+        return el;
+      };
+      const from = (book1800Page - 1) * book1800PageSize + 1;
+      const to   = Math.min(book1800Page * book1800PageSize, book1800Total);
+      book1800PaginationBar.appendChild(UI.h('span', { class:'hint', style:'white-space:nowrap;' },
+        `${from.toLocaleString('vi-VN')}–${to.toLocaleString('vi-VN')} trong ${book1800Total.toLocaleString('vi-VN')}`));
+      book1800PaginationBar.appendChild(btn('‹', book1800Page - 1, false, book1800Page <= 1));
+      const pages = [];
+      pages.push(1);
+      if (book1800Page > 3) pages.push('...');
+      for (let p = Math.max(2, book1800Page - 1); p <= Math.min(book1800TotalPages - 1, book1800Page + 1); p++) pages.push(p);
+      if (book1800Page < book1800TotalPages - 2) pages.push('...');
+      if (book1800TotalPages > 1) pages.push(book1800TotalPages);
+      pages.forEach(p => {
+        if (p === '...') book1800PaginationBar.appendChild(UI.h('span', { class:'hint' }, '···'));
+        else book1800PaginationBar.appendChild(btn(String(p), p, p === book1800Page));
+      });
+      book1800PaginationBar.appendChild(btn('›', book1800Page + 1, false, book1800Page >= book1800TotalPages));
+      const szSel = UI.h('select', { style:'background:#374151;color:#e5e7eb;border:1px solid #4b5563;border-radius:4px;padding:2px 6px;font-size:12px;cursor:pointer;' },
+        ...[10, 25, 50, 100].map(s => { const o = UI.h('option', { value: String(s) }, `${s} / trang`); if (s === book1800PageSize) o.selected = true; return o; }));
+      szSel.addEventListener('change', () => { book1800PageSize = Number(szSel.value); book1800Page = 1; loadBook1800Phones(); });
+      book1800PaginationBar.appendChild(szSel);
+    }
+
+    async function loadBook1800Phones() {
+      const saleEmail = currentSaleEmail();
+      if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+      loadBook1800Button.disabled = true;
+      book1800Status.innerHTML = '';
+      book1800PaginationBar.innerHTML = '';
+      const svcMeta = currentServiceMeta();
+      const svcType = svcMeta?.serviceType || '2';
+      const svcLabel = svcMeta?.label || '1800';
+      const addL = txt => { const l = UI.h('div', { class: 'autoflow-line' }, txt); book1800Status.appendChild(l); return l; };
+      const line = addL(`⏳ Tải trang ${book1800Page}…`);
+      try {
+        const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+        const prefix = book1800PrefixInput.value.trim();
+        const resp = await api.generate('ivoice.sm-search-phone', {
+          smToken, location: locationSelect.value, serviceType: svcType,
+          prefix, page: book1800Page, pageSize: book1800PageSize,
+        });
+        const d = resp.result.data;
+        const phones = d.phones || [];
+        const total = d.total || phones.length;
+        book1800Total = total;
+        book1800TotalPages = Math.max(1, Math.ceil(total / book1800PageSize));
+        book1800AvailPhones = phones.map(r => {
+          const pn = r.phoneNumber || (Array.isArray(r.phoneNumbers) ? r.phoneNumbers[0] : '') || '';
+          return {
+            _pn: pn,
+            price: r.price || 0,
+            _item: {
+              phoneNumbers: [pn],
+              price: r.price || 0,
+              proposedPrice: r.suggestedPrice ?? r.price ?? 0,
+              typeNumber: r.typeDetail ?? r.typeNumber ?? 99,
+              isVoiceBrandName: r.isVoiceBrandName || false,
+            },
+          };
+        }).filter(r => r._pn);
+        renderBook1800PhoneList();
+        renderBook1800Pagination();
+        const matchNote = /^\d{8,11}$/.test(prefix) ? ` (lọc khớp "${prefix}")` : ` · tổng ${total.toLocaleString('vi-VN')}`;
+        line.textContent = `✓ ${book1800AvailPhones.length} số ${svcLabel}${matchNote}`;
+      } catch (err) {
+        line.textContent = '✗ ' + (err.message || err);
+        line.classList.add('is-error');
+      } finally {
+        loadBook1800Button.disabled = false;
+      }
+    }
+
     const loadBook1800Button = UI.h('button', {
       type: 'button', class: 'btn-secondary',
       style: 'padding:5px 14px;font-size:12px;width:auto;background:#1d4ed8;color:#fff;border:none;border-radius:5px;font-weight:600;flex-shrink:0;',
-      onclick: async () => {
-        const saleEmail = currentSaleEmail();
-        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
-        loadBook1800Button.disabled = true;
-        book1800Status.innerHTML = '';
-        const svcMeta = currentServiceMeta();
-        const svcType = svcMeta?.serviceType || '2';
-        const svcLabel = svcMeta?.label || '1800';
-        const addL = txt => { const l = UI.h('div', { class: 'autoflow-line' }, txt); book1800Status.appendChild(l); return l; };
-        const line = addL(`⏳ Tìm số ${svcLabel} trong kho…`);
-        try {
-          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
-          const prefix = book1800PrefixInput.value.trim();
-          const resp = await api.generate('ivoice.sm-search-phone', {
-            smToken, location: locationSelect.value, serviceType: svcType,
-            prefix, page: 1, pageSize: 50,
-          });
-          const phones = resp.result.data.phones || [];
-          book1800AvailPhones = phones.map(r => {
-            const pn = r.phoneNumber || (Array.isArray(r.phoneNumbers) ? r.phoneNumbers[0] : '') || '';
-            return {
-              _pn: pn,
-              price: r.price || 0,
-              _item: {
-                phoneNumbers: [pn],
-                price: r.price || 0,
-                proposedPrice: r.suggestedPrice ?? r.price ?? 0,
-                typeNumber: r.typeDetail ?? r.typeNumber ?? 99,
-                isVoiceBrandName: r.isVoiceBrandName || false,
-              },
-            };
-          }).filter(r => r._pn);
-          book1800SelectedPhones.clear();
-          renderBook1800PhoneList();
-          line.textContent = `✓ ${book1800AvailPhones.length} số ${svcLabel} trong kho`;
-        } catch (err) {
-          line.textContent = '✗ ' + (err.message || err);
-          line.classList.add('is-error');
-        } finally {
-          loadBook1800Button.disabled = false;
-        }
-      },
-    }, 'Tải số kho');
+      onclick: () => { book1800Page = 1; loadBook1800Phones(); },
+    }, 'Tải số');
 
     const bookBook1800Button = UI.h('button', {
       type: 'button', class: 'btn-generate',
@@ -5522,7 +5576,8 @@
           UI.h('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:4px;' },
             book1800PrefixInput,
             loadBook1800Button),
-          book1800PhoneListBody,
+          UI.h('div', { style: 'max-height:320px;overflow-y:auto;border:1px solid var(--ink-700);border-radius:4px;padding:6px 10px;margin:4px 0 2px;' }, book1800PhoneListBody),
+          book1800PaginationBar,
           bookBook1800Button,
           book1800Status)),
       UI.h('label', { class: 'd-block' },
