@@ -1057,10 +1057,45 @@
       steps.forEach(([k]) => {
         const chip = bar.el.querySelectorAll('.ll-stage')[steps.findIndex((x) => x[0] === k)];
         chip.disabled = false;
-        chip.onclick = () => targets[k] && targets[k].scrollIntoView({ behavior: 'smooth', block: 'start' });
+        chip.onclick = () => {
+          if (!targets[k]) return;
+          setCurrent(k); lockUntil = Date.now() + 1600;
+          targets[k].scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
       });
-      return { el: UI.h('div', { class: 'gen-body ll-pipe-wrap' }, UI.h('div', { class: 'll-panel-title' }, 'TIẾN TRÌNH LUỒNG KÊNH TRUYỀN'), bar.el),
-        mark: bar.mark, target: (k, node) => { targets[k] = node; } };
+      // user 2026-12-08: thanh tiến trình chuyển thành cột DỌC bên trái (cố định khi cuộn), bỏ khỏi đầu card.
+      // Gắn vào <body> vì .gen-card có transform + overflow:hidden (position:fixed bên trong sẽ bị cắt).
+      const rail = UI.h('nav', { class: 'll-pipe-rail', 'aria-label': 'Tiến trình luồng Kênh truyền' },
+        UI.h('div', { class: 'll-pipe-rail-title' }, 'TIẾN TRÌNH'), bar.el);
+      let watch = null;
+      // Tô viền "is-current" cho bước đang xem. Theo vị trí cuộn: bước cuối cùng có đầu đã qua 40% màn hình;
+      // sát đầu trang → B1, sát cuối trang → B5 (B1/B5 không bao giờ cuộn tới giữa màn hình được).
+      const setCurrent = (k) => rail.querySelectorAll('.ll-stage').forEach((c, i) => c.classList.toggle('is-current', steps[i][0] === k));
+      let lockUntil = 0; // vừa bấm chip → giữ bước đã bấm trong lúc cuộn mượt
+      function onScroll() {
+        if (Date.now() < lockUntil || rail.hidden) return;
+        const keys = steps.map(([k]) => k).filter((k) => targets[k] && targets[k].isConnected && targets[k].offsetParent);
+        if (!keys.length) return;
+        const doc = document.documentElement;
+        if (doc.scrollTop + innerHeight >= doc.scrollHeight - 4) return setCurrent(keys[keys.length - 1]);
+        let cur = keys[0];
+        keys.forEach((k) => { if (targets[k].getBoundingClientRect().top <= innerHeight * 0.4) cur = k; });
+        setCurrent(cur);
+      }
+      addEventListener('scroll', onScroll, { passive: true });
+      addEventListener('resize', onScroll);
+      function mount(anchor) {
+        document.querySelectorAll('.ll-pipe-rail').forEach((x) => { if (x !== rail) x.remove(); });
+        if (!rail.isConnected) document.body.appendChild(rail);
+        clearInterval(watch);
+        // Chỉ hiện khi đang ở /ll và card LL đang hiển thị (chuyển tab khác thì trang LL chỉ bị ẩn, không bị gỡ).
+        const sync = () => {
+          rail.hidden = !(location.pathname === '/ll' && anchor.isConnected && anchor.offsetParent !== null);
+        };
+        sync(); onScroll();
+        watch = setInterval(sync, 400);
+      }
+      return { mount, mark: bar.mark, target: (k, node) => { targets[k] = node; } };
     })();
     const LL_UNIT_NAMES = { 611: 'Hạ tầng FTI', 602: 'TIN', 603: 'PNC', 604: 'ISP Khác', 511: 'Hạ tầng FTI', 502: 'TIN', 503: 'PNC', 504: 'ISP Khác', 509: 'TIN/PNC' };
     const LL_CH_NAMES = { 6100: 'ONNET', 6101: 'OFFNET qua FPT', 6102: 'OFFNET không qua FPT' };
@@ -1074,13 +1109,16 @@
       UI.h('div', { class: 'll-step-eyebrow' }, 'Bước 1'),
       UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Yêu cầu khảo sát (BMS)'),
         UI.h('span', { class: 'hint' }, 'Công việc loại "Yêu cầu khảo sát" trên cơ hội')),
-      field('Tên công việc', llWorkNameInput),
-      UI.h('div', { class: 'field-grid-3' },
-        field('Thời hạn', llDeadlineInput),
-        field('Độ ưu tiên', llPrioritySelect),
-        field('Người thực hiện', llExecutiveSelect, 'thành viên AM/position 1-2 của cơ hội')),
-      field('Mô tả', llDescInput),
-      llS1Bar.el,
+      // user 2026-12-07: chỉ hiện Tên công việc + Người thực hiện; phần còn lại gập trong "Thông tin khác" (mặc định đóng).
+      UI.h('div', { class: 'field-grid' },
+        field('Tên công việc', llWorkNameInput),
+        field('Người thực hiện', llExecutiveSelect)),
+      UI.h('details', { class: 'll-more' },
+        UI.h('summary', null, 'Thông tin khác (Thời hạn · Độ ưu tiên · Mô tả)'),
+        UI.h('div', { class: 'field-grid' },
+          field('Thời hạn', llDeadlineInput),
+          field('Độ ưu tiên', llPrioritySelect)),
+        field('Mô tả', llDescInput)), // llS1Bar.el bỏ — user 2026-12-07: không cần thanh tiến trình ở các bước
       llSurveyStatus);
     function renderLlExecutives() {
       llExecutiveSelect.innerHTML = '';
@@ -1249,6 +1287,7 @@
     const llS2CountEl = UI.h('span', null, '(0)');
     const llS2TableBody = UI.h('tbody');
     const llS2Status = UI.h('div', { class: 'autoflow-status' });
+    const llS2ModalStatus = UI.h('div', { class: 'autoflow-status' }); // lỗi khi popup Thêm mới đang mở
 
     // Form "Thêm mới" địa chỉ khảo sát (popup của màn LL → khối inline)
     const a = {
@@ -1393,7 +1432,24 @@
       UI.h('div', { class: 'd-flex gap-2', style: 'margin-top: 10px;' },
         UI.h('button', { class: 'btn-generate', type: 'button', onclick: () => llAddRow() }, 'Lưu vào danh sách'),
         UI.h('button', { class: 'btn-generate btn-secondary-ll', type: 'button',
-          onclick: () => { llS2AddForm.hidden = true; } }, 'Hủy')));
+          onclick: () => llShowAddModal(false) }, 'Hủy')));
+    // user 2026-12-07: form "Thêm mới" địa chỉ khảo sát hiện dạng POPUP (overlay) thay vì xổ inline trong
+    // DANH SÁCH KHẢO SÁT → dễ xem, bấm Lưu không bị nhảy trang. Gắn vào <body> để không bị cha cắt/cuộn.
+    const llS2Modal = UI.h('div', { class: 'll-modal-backdrop ll-s2-modal', hidden: true },
+      UI.h('div', { class: 'll-modal', role: 'dialog', 'aria-modal': 'true' },
+        UI.h('div', { class: 'll-modal-head' },
+          UI.h('div', { class: 'll-panel-title' }, 'THÊM MỚI ĐỊA CHỈ KHẢO SÁT'),
+          UI.h('button', { class: 'll-modal-x', type: 'button', title: 'Đóng (Esc)', onclick: () => llShowAddModal(false) }, '✕')),
+        llS2AddForm, llS2ModalStatus));
+    function llShowAddModal(show) {
+      llS2ModalStatus.innerHTML = '';
+      llS2AddForm.hidden = !show;
+      llS2Modal.hidden = !show;
+      document.body.classList.toggle('ll-modal-open', show);
+    }
+    document.querySelectorAll('.ll-s2-modal').forEach((x) => x.remove()); // render lại trang /ll → bỏ popup cũ
+    document.body.appendChild(llS2Modal);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !llS2Modal.hidden) llShowAddModal(false); });
 
     // Loại khảo sát được phép cho 1 loại địa chỉ cụ thể (BR01-06) — tách khỏi llAddrType hiện tại
     // để tab "Tất cả" tính được cho cả 3 loại cùng lúc, không chỉ loại đang active.
@@ -1427,16 +1483,16 @@
     // BR01-06 qua llApplyServiceRules — không cần lặp lại ràng buộc theo dịch vụ ở đây).
     function llChannelVariants() {
       const v = a.channelTypeCode.value;
-      if (v !== 'ALL' && v !== 'ALL5') {
+      if (!['ON3', 'OFF2', 'ALL5'].includes(v)) {
         return [{ code: Number(v), hire: llIsOffnet() ? a.hirePartnerCode.value : null }];
       }
       const base = [...a.channelTypeCode.options]
-        .filter((o) => o.value && o.value !== 'ALL' && o.value !== 'ALL5')
+        .filter((o) => /^\d+$/.test(o.value))
         .map((o) => ({ code: Number(o.value), hire: llDefaultHireFor(o.value) }));
-      if (v === 'ALL') return base;
       const on = base.filter((x) => String(x.code) === LL_CH.ONNET);
       const off = base.filter((x) => String(x.code) !== LL_CH.ONNET);
-      return [...on, ...on.map((x) => ({ ...x })), ...on.map((x) => ({ ...x })), ...off];
+      const on3 = [...on, ...on.map((x) => ({ ...x })), ...on.map((x) => ({ ...x }))];
+      return v === 'ON3' ? on3 : v === 'OFF2' ? off : [...on3, ...off];
     }
     // Tab "Tất cả": luôn sinh đủ loại khảo sát cho 1 kind cụ thể (không phụ thuộc lựa chọn dropdown,
     // dropdown bị ẩn ở mode này) — dùng llAllowForKind để tôn trọng BR01-06.
@@ -1470,21 +1526,31 @@
         channelField.hidden = false;
         const allow = llAllowForKind(llAddrType, cons);
         const ch = llLookups.channels.filter((c) => allow.includes(c.code));
-        fillSelect(a.channelTypeCode, ch, (c) => opt(c.code, c.name));
-        // "Tất cả" (FR01 BR01-06): chỉ có nghĩa khi tab + dịch vụ hiện tại cho phép hơn 1 loại
-        // khảo sát — list `ch` ở trên đã tự lọc đúng (SDwan40-200 chỉ còn ONNET → không hiện All;
-        // FTTH/SDwan+FTTH luôn 2 OFFNET ở cả 3 loại địa chỉ → All = 2 phiếu; còn lại theo allow ở
-        // trên: Trong nước 3 / Quốc tế 2 / Trong DC 2).
-        if (ch.length > 1) a.channelTypeCode.appendChild(UI.h('option', { value: 'ALL' }, `Tất cả (${ch.length} loại)`));
-        // "5 phương án": 3 địa chỉ ONNET (Bước 3 xoay vòng đơn vị Hạ tầng FTI → TIN → PNC) + mỗi loại OFFNET được phép.
-        // Chỉ khi dịch vụ cho ONNET tự do (SD-WAN gói khoá ONNET + tự gán TIN/PNC; FTTH chỉ OFFNET → không có).
-        if (cons === 'free' && ch.some((c) => String(c.code) === LL_CH.ONNET)) {
-          a.channelTypeCode.appendChild(UI.h('option', { value: 'ALL5' }, `5 phương án (3 ONNET: Hạ tầng FTI/TIN/PNC + ${ch.length - 1} OFFNET)`));
-        }
-        // Mặc định chọn "Tất cả" khi có (user chốt) — chỉ ONNET khi không có All (vd SDwan40-200).
+        // Ô "Loại khảo sát" (user chốt 2026-12-09) — 2 nhóm:
+        //   1) Tự nhập từng phiếu: mỗi loại khảo sát được phép = 1 phiếu (chọn Hình thức thuê tay nếu OFFNET).
+        //   2) Sinh sẵn: ONNET = 3 phiếu (Bước 3 xoay đơn vị Hạ tầng FTI → TIN → PNC) · OFFNET = mỗi loại
+        //      OFFNET được phép 1 phiếu (Hình thức thuê lấy mặc định) · Tất cả = ONNET + OFFNET.
+        //   `ch` đã lọc theo tab + dịch vụ (BR01-06): SD-WAN gói chỉ ONNET khoá; FTTH chỉ OFFNET; Quốc tế không ONNET.
+        const isOn = (c) => String(c.code) === LL_CH.ONNET;
+        const unitOf = (c) => isOn(c) ? 'Hạ tầng FTI' : 'ISP Khác';
+        const chName = (c) => String(c.code) === LL_CH.OFFNET_FPT ? 'OFFNET qua hạ tầng FPT'
+          : String(c.code) === LL_CH.OFFNET_ISP2 ? 'OFFNET không qua hạ tầng FPT' : (isOn(c) ? 'ONNET' : c.name);
+        const hasOn = ch.some(isOn);
+        const offs = ch.filter((c) => !isOn(c));
+        const on3 = hasOn && cons === 'free';
+        a.channelTypeCode.innerHTML = '';
+        const gManual = UI.h('optgroup', { label: 'Tự nhập từng phiếu (1 phiếu / lần Thêm)' });
+        ch.forEach((c) => gManual.appendChild(opt(c.code, `${chName(c)} — 1 phiếu · đơn vị ${unitOf(c)}`)));
+        a.channelTypeCode.appendChild(gManual);
+        const gGen = UI.h('optgroup', { label: 'Sinh sẵn nhiều phiếu' });
+        if (on3) gGen.appendChild(opt('ON3', 'ONNET — 3 phiếu · đơn vị Hạ tầng FTI / TIN / PNC'));
+        if (offs.length > 1) gGen.appendChild(opt('OFF2', `OFFNET — ${offs.length} phiếu · ${offs.map(chName).join(' + ')} · đơn vị ISP Khác`));
+        if (on3 && offs.length) gGen.appendChild(opt('ALL5', `Tất cả — ${3 + offs.length} phiếu · 3 ONNET + ${offs.length} OFFNET`));
+        if (gGen.children.length) a.channelTypeCode.appendChild(gGen);
+        // Mặc định: "Tất cả" nếu có → OFFNET (vd tab Quốc tế, FTTH) → loại đầu tiên (vd SD-WAN gói chỉ ONNET).
         if (!a.channelTypeCode.dataset.touched) {
-          if (ch.length > 1) a.channelTypeCode.value = 'ALL';
-          else if (allow.includes(LL_CH.ONNET)) a.channelTypeCode.value = LL_CH.ONNET;
+          const pref = ['ALL5', 'OFF2'].find((v) => a.channelTypeCode.querySelector(`option[value="${v}"]`));
+          a.channelTypeCode.value = pref || (ch[0] ? String(ch[0].code) : '');
         }
         a.channelTypeCode.disabled = cons === 'locked-onnet';
         llFilterHires();
@@ -1505,11 +1571,49 @@
     }
     a.channelTypeCode.addEventListener('change', () => { a.channelTypeCode.dataset.touched = '1'; llFilterHires(); });
 
+    // Chi nhánh (63 tỉnh cũ, theo Vùng) ↔ Tỉnh/TP (34 tỉnh mới sau sáp nhập 2025) — API không cho quan hệ,
+    // user 2026-12-07: chọn Miền Nam mà Chi nhánh/Tỉnh không khớp nhau → map tay mã chi nhánh → mã tỉnh mới.
+    const LL_BRANCH_PROV = {
+      BGG: 'BN', BKN: 'TN', BNH: 'BN', CBG: 'CB', DBN: 'DB', HAG: 'TQ', HBH: 'PT', HDG: 'HP', HNI: 'HN', HNM: 'NB',
+      HPG: 'HP', HTH: 'HT', HYN: 'HY', LCI: 'LC', LCU: 'LU', LSN: 'LS', NAN: 'NA', NBH: 'NB', NDH: 'NB', PTO: 'PT',
+      QNH: 'QN', SLA: 'SL', TBH: 'HY', THA: 'TH', TNN: 'TN', TQG: 'TQ', VPC: 'PT', YBI: 'LC',
+      AGG: 'AG', BDG: 'SG', BDH: 'GL', BLU: 'CM', BPC: 'DN', BTE: 'VL', BTN: 'LD', CMU: 'CM', CTO: 'CT', DKG: 'LD',
+      DLK: 'DL', DNG: 'DA', DNI: 'DN', DTP: 'DT', GLI: 'GL', HCM: 'SG', HGG: 'CT', HUE: 'HU', KGG: 'AG', KHA: 'NT',
+      KTM: 'QI', LAN: 'TI', LDG: 'LD', NTN: 'NT', PYN: 'DL', QBH: 'QT', QNI: 'QI', QNM: 'DA', QTI: 'QT', STG: 'CT',
+      TGG: 'DT', TNH: 'TI', TVH: 'VL', VLG: 'VL', VTU: 'SG',
+    };
+    // Tỉnh mới → chi nhánh "chính" (khi user đổi Tỉnh thì Chi nhánh nhảy theo).
+    const LL_PROV_BRANCH = {
+      HN: 'HNI', SG: 'HCM', LC: 'LCI', SL: 'SLA', LS: 'LSN', CB: 'CBG', TQ: 'TQG', NB: 'NBH', HP: 'HPG', QN: 'QNH',
+      TH: 'THA', NA: 'NAN', HT: 'HTH', QT: 'QTI', HU: 'HUE', QI: 'QNI', NT: 'KHA', GL: 'GLI', DN: 'DNI', LD: 'LDG',
+      TI: 'TNH', DT: 'DTP', VL: 'VLG', CT: 'CTO', AG: 'AGG', PT: 'PTO', DB: 'DBN', LU: 'LCU', BN: 'BNH', TN: 'TNN',
+      HY: 'HYN', DL: 'DLK', DA: 'DNG', CM: 'CMU',
+    };
+    const LL_REGION_MAIN_BRANCH = { HN: 'HNI', HCM: 'HCM' };
+    const llProvOf = (id) => llLookups.provinces.find((pv) => String(pv.id) === String(id));
+    async function llSyncProvinceFromBranch() {
+      const code = LL_BRANCH_PROV[a.branchCode.value];
+      const prov = code && llLookups.provinces.find((pv) => pv.code === code);
+      if (prov) a.provinceId.value = String(prov.id);
+      await llLoadCommunes(a.provinceId.value);
+    }
     async function llLoadBranches(regionCode) {
       const region = llLookups.regions.find((r) => r.code === regionCode);
       if (!region) { fillSelect(a.branchCode, [], () => null); return; }
       if (!llLookups.branches[region.id]) llLookups.branches[region.id] = await llGet(`lookups/branches?regionId=${region.id}`);
-      fillSelect(a.branchCode, llLookups.branches[region.id], (b) => opt(b.code, b.name));
+      const branches = llLookups.branches[region.id];
+      fillSelect(a.branchCode, branches, (b) => opt(b.code, b.name));
+      // Tỉnh/TP chỉ còn các tỉnh thuộc Vùng đang chọn.
+      const provCodes = new Set(branches.map((b) => LL_BRANCH_PROV[b.code]).filter(Boolean));
+      const provs = llLookups.provinces.filter((pv) => provCodes.has(pv.code));
+      fillSelect(a.provinceId, provs.length ? provs : llLookups.provinces, (pv) => opt(pv.id, pv.nameVN || pv.name));
+      // Chi nhánh mặc định = chi nhánh chính của vùng (HNI / HCM) nếu chi nhánh hiện tại không thuộc vùng.
+      if (!branches.some((b) => b.code === a.branchCode.dataset.kept)) {
+        const main = LL_REGION_MAIN_BRANCH[regionCode];
+        if (main && branches.some((b) => b.code === main)) a.branchCode.value = main;
+      }
+      a.branchCode.dataset.kept = a.branchCode.value;
+      await llSyncProvinceFromBranch();
     }
     async function llLoadCommunes(provinceId) {
       if (!provinceId) { fillSelect(a.wardId, [], () => null); return; }
@@ -1517,7 +1621,16 @@
       fillSelect(a.wardId, llLookups.communes[provinceId], (w) => opt(w.id, w.nameVN || w.name));
     }
     a.regionCode.addEventListener('change', () => llLoadBranches(a.regionCode.value).catch(llShowError));
-    a.provinceId.addEventListener('change', () => llLoadCommunes(a.provinceId.value).catch(llShowError));
+    a.branchCode.addEventListener('change', () => { a.branchCode.dataset.kept = a.branchCode.value; llSyncProvinceFromBranch().catch(llShowError); });
+    a.provinceId.addEventListener('change', () => {
+      // Đổi Tỉnh → Chi nhánh nhảy theo (nếu chi nhánh đang chọn không thuộc tỉnh này).
+      const pv = llProvOf(a.provinceId.value);
+      if (pv && LL_BRANCH_PROV[a.branchCode.value] !== pv.code) {
+        const br = LL_PROV_BRANCH[pv.code];
+        if (br && [...a.branchCode.options].some((o) => o.value === br)) { a.branchCode.value = br; a.branchCode.dataset.kept = br; }
+      }
+      llLoadCommunes(a.provinceId.value).catch(llShowError);
+    });
     // Chuỗi IDC: Location → Data Center → Room → Zone → Rack → Position U (giống popup BMS tab "Trong DC").
     async function llIdcGet(key, path) {
       if (!llLookups.idc[key]) llLookups.idc[key] = await llGet(path);
@@ -1626,8 +1739,9 @@
     });
 
     function llShowError(err) {
-      llS2Status.innerHTML = '';
-      llS2Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ ' + (err.message || err)));
+      const box = llS2Modal.hidden ? llS2Status : llS2ModalStatus; // popup đang mở → báo lỗi ngay trong popup
+      box.innerHTML = '';
+      box.appendChild(UI.h('div', { class: 'autoflow-line is-error' }, '✗ ' + (err.message || err)));
     }
 
     async function llEnsureLookups() {
@@ -1667,12 +1781,7 @@
         a.bandwidth.value = '100';
         a.internationalBandwidth.value = '100';
         a.regionCode.value = llS2RegionSelect.value || 'HCM';
-        await llLoadBranches(a.regionCode.value);
-        // Tỉnh mặc định theo vùng (trước đây id cứng '4'/'8' + select không có placeholder → luôn ra Hà Nội).
-        const provHint = a.regionCode.value === 'HN' ? 'Hà Nội' : 'Hồ Chí Minh';
-        const prov = llLookups.provinces.find((pv) => (pv.nameVN || pv.name || '').includes(provHint));
-        if (prov) a.provinceId.value = String(prov.id);
-        await llLoadCommunes(a.provinceId.value);
+        await llLoadBranches(a.regionCode.value); // tự chọn Chi nhánh chính của vùng + Tỉnh/Phường khớp theo
         const name = randVnName();
         a.street.value = `${randHouseNumber()} Đường Test`;
         a.building.value = 'B1';
@@ -1711,7 +1820,7 @@
         }
         llApplyServiceRules();
         llSetAddrType(llAddrType);
-        llS2AddForm.hidden = false;
+        llShowAddModal(true);
       } catch (err) { llShowError(err); }
     }
     // Tab hiện tại → danh sách loại địa chỉ cần xử lý: 1 loại bình thường, cả 3 loại khi 'all'.
@@ -1830,7 +1939,7 @@
         const variants = t === 'all' ? llVariantsForKind(kind, cons) : llChannelVariants();
         variants.forEach(({ code, hire }) => pushRow(kind, code, hire));
       });
-      llS2AddForm.hidden = true;
+      llShowAddModal(false);
       llS2Status.innerHTML = '';
       llRenderRows();
     }
@@ -1981,7 +2090,9 @@
     const llS4Body = UI.h('tbody', null);
     const llS4CheckAll = UI.h('input', { type: 'checkbox', checked: true, title: 'Tick / bỏ tick tất cả' });
     const llS4Ticked = () => llS4Rows.filter((r) => r.cb.checked);
-    let llS4Filled = false; // đã bấm "Thêm chi tiết" → tick/bỏ tick sẽ tính lại cước từng địa chỉ cho khớp tổng
+    // user 2026-12-08: Cước 1 lần / Cước tháng từng địa chỉ TỰ ĐIỀN theo tổng ở trên (chia đều cho địa chỉ đang tick),
+    // không cần bấm "Thêm chi tiết" nữa — đổi tổng / tick / bỏ tick là tính lại ngay.
+    let llS4Filled = true;
     function llS4Split(total, n) { const base = Math.floor(total / n); return Array.from({ length: n }, (_, i) => (i === n - 1 ? total - base * (n - 1) : base)); }
     // Chia đều tổng đã nhập cho các địa chỉ đang tick (dư dồn dòng cuối); địa chỉ bỏ tick = 0 → Σ cụm luôn = tổng ở trên.
     function llS4Distribute() {
@@ -2002,20 +2113,25 @@
     llS4.payMethod.addEventListener('change', () => { llS4SyncPayLabels(); llS4SyncTotals(); });
     llS4.initial.addEventListener('input', () => { llS4Touched.initial = true; llS4SyncTotals(); });
     llS4.monthly.addEventListener('input', () => { llS4Touched.monthly = true; llS4SyncTotals(); });
-    llS4CheckAll.addEventListener('change', () => { llS4Rows.forEach((r) => { r.cb.checked = llS4CheckAll.checked; }); llS4SyncTotals(); });
+    llS4CheckAll.addEventListener('change', () => { llS4Rows.forEach((r) => { if (!r.cb.disabled) r.cb.checked = llS4CheckAll.checked; }); llS4SyncTotals(); });
     function llS4AddRow(row, ticked) {
       const cb = UI.h('input', { type: 'checkbox', checked: !!ticked });
       const initialEl = UI.h('input', { class: 'app-input', type: 'number', min: 0, value: '0' });
       const monthlyEl = UI.h('input', { class: 'app-input', type: 'number', min: 0, value: '0' });
       const dep = (llS4Reg?.listDeployAddress || []).find((d) => d.refCodeIntegrated && d.refCodeIntegrated === row.refKey) || {};
-      const tr = UI.h('tr', null, UI.h('td', null, cb), UI.h('td', null, row.registrationCode || ''), UI.h('td', null, row.address || ''),
-        UI.h('td', null, [dep.contactName, dep.contactPhone].filter(Boolean).join(' · ')), UI.h('td', null, initialEl), UI.h('td', null, monthlyEl));
+      // Fix 2026-12-08 (HĐ HNLC01944: bảng 5 dòng, HĐ chỉ có 2): dòng không có trong listDeployAddress của BMS
+      // trước đây vẫn tick + tính cước nhưng bị BỎ ÂM THẦM khi gửi YC → khoá dòng + báo rõ.
+      const notInBms = !!llS4Reg && !dep.refCodeIntegrated;
+      if (notInBms) { cb.checked = false; cb.disabled = true; }
+      const tr = UI.h('tr', notInBms ? { style: 'opacity:.6' } : null, UI.h('td', null, cb), UI.h('td', null, row.registrationCode || ''), UI.h('td', null, row.address || ''),
+        UI.h('td', notInBms ? { style: 'color:var(--coral-400)' } : null, notInBms ? '⚠ BMS chưa có địa chỉ này trong YC HĐ/PL (chưa đồng bộ từ khảo sát) — không gửi được'
+          : [dep.contactName, dep.contactPhone].filter(Boolean).join(' · ')), UI.h('td', null, initialEl), UI.h('td', null, monthlyEl));
       cb.addEventListener('change', llS4SyncTotals);
       llS4Rows.push({ row, cb, initialEl, monthlyEl, tr, dep });
       llS4Body.appendChild(tr);
     }
     function llS4RenderDeploy(svc) {
-      llS4Body.innerHTML = ''; llS4Rows.length = 0; llS4CheckAll.checked = true; llS4Filled = false;
+      llS4Body.innerHTML = ''; llS4Rows.length = 0; llS4CheckAll.checked = true; llS4Filled = true;
       if (!svc) { llS4SyncTotals(); return; }
       svc.okRows.forEach((r) => llS4AddRow(r, true));
       llS4SyncTotals();
@@ -2038,7 +2154,10 @@
       llTechGrp.reset(tc.length ? tc.map((c) => ({ name: c.name, phone: c.phone, email: c.email }))
         : [{ name: f.contactName, phone: f.contactPhone, email: f.contactEmail }]);
       if (llS4Reg?.typeContract) llS4.typeContract.value = String(llS4Reg.typeContract);
-      llS4Info.textContent = `✓ ${svc.name} · registration ${svc.registrationId} · ${svc.okRows.length} địa chỉ KS Thành công (tự tick hết).`;
+      const blocked = llS4Rows.filter((r) => r.cb.disabled).length;
+      llS4Info.textContent = `✓ ${svc.name} · registration ${svc.registrationId} · ${svc.okRows.length} địa chỉ KS Thành công`
+        + (blocked ? ` — ⚠ ${blocked} địa chỉ BMS chưa có trong YC (đã khoá, không gửi được; kiểm tra lại khảo sát ở Bước 3 rồi tải lại).` : ' (tự tick hết).');
+      if (blocked) llS4Info.style.color = 'var(--coral-400)'; else llS4Info.style.color = '';
     }
     llS4.service.addEventListener('change', () => llS4SelectService());
     // Nạp dropdown: chỉ dịch vụ có địa chỉ với phiếu KS cuối cùng Thành công.
@@ -2061,22 +2180,22 @@
           const { token } = await getCachedOrFreshToken(llSaleEmail());
           const opp = await api.proxy(`opportunities/${encodeURIComponent(llOppCode)}`, token);
           ((opp?.data || opp)?.services || []).forEach((x) => {
-            if (x.bgdApprovalStatus != null || x.cmApprovalStatus != null || x.regCode || x.contractNo) created.add(String(x.serviceType));
+            if (x.bgdApprovalStatus != null || x.cmApprovalStatus != null || x.regCode || x.contractNo) created.add(String(x.registrationId ?? ('t' + x.serviceType))); // theo registrationId: cơ hội có thể có 2 dịch vụ cùng loại
           });
         } catch (e) { console.warn('Không đọc được trạng thái HĐ/PL của cơ hội', e); }
-        const list = (llOppServices || []).filter((s) => String(s.serviceGroup) === LL_SERVICE_GROUP && s.registrationId && !created.has(String(s.serviceType)));
+        const list = (llOppServices || []).filter((s) => String(s.serviceGroup) === LL_SERVICE_GROUP && s.registrationId && !created.has(String(s.registrationId)));
         await Promise.all(list.map(async (s) => {
           try {
             const d = await llGetRaw(`bms-charge-details?refCode=${encodeURIComponent(llOppCode)}_${s.registrationId}&serviceGroupId=${LL_SERVICE_GROUP}&serviceTypeId=${s.serviceType}`);
             const rows = d.rows || [];
             const okRows = rows.filter((r) => okCodes.has(r.registrationCode));
-            if (okRows.length) llS4Services.set('s-' + s.serviceType, { serviceType: s.serviceType, name: s.serviceTypeName || `Dịch vụ ${s.serviceType}`, registrationId: s.registrationId, rows, okRows });
+            if (okRows.length) llS4Services.set('r-' + s.registrationId, { serviceType: s.serviceType, name: s.serviceTypeName || `Dịch vụ ${s.serviceType}`, registrationId: s.registrationId, rows, okRows });
           } catch (e) { /* dịch vụ không có dòng cước → bỏ qua */ }
         }));
         llS4.service.innerHTML = '';
         if (!llS4Services.size) { llS4.service.appendChild(opt('', '— không còn dịch vụ KS Thành công nào chưa tạo HĐ/PL —')); llS4RenderDeploy(null); llS4Info.textContent = ''; return; }
         llS4.service.appendChild(opt('', '— chọn loại dịch vụ —'));
-        [...llS4Services].forEach(([v, s]) => llS4.service.appendChild(opt(v, `${s.name} (${s.okRows.length} địa chỉ KS Thành công)`
+        [...llS4Services].forEach(([v, s]) => llS4.service.appendChild(opt(v, `${s.name} · reg ${s.registrationId} (${s.okRows.length} địa chỉ KS Thành công)`
           + (LL_DEPLOY_UNSUPPORTED_TYPES[s.serviceType] ? ' — ⛔ Bước 5 triển khai chưa hỗ trợ' : ''))));
         llS4Info.textContent = `${llS4Services.size} dịch vụ đã có phiếu KS cuối cùng Thành công.`;
       } catch (err) { llS4.service.innerHTML = ''; llS4.service.appendChild(opt('', '✗ Tải dịch vụ lỗi')); llS4Info.textContent = '✗ ' + (err.message || err); }
@@ -2098,9 +2217,11 @@
     const llAuto = {
       check: UI.h('input', { type: 'checkbox' }),
       bgd: UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 180px; display: inline-block;' }),
-      cm: UI.h('input', { class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 180px; display: inline-block;' }),
+      // user 2026-12-07: CM duyệt mặc định = DuyVM4 (cùng tk BGĐ → dùng chung phiên SSO, đỡ login 2 tài khoản).
+      cm: UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 180px; display: inline-block;' }),
     };
-    async function llRunAutoApprove(opportunityId, { stopAfterBgd = false } = {}) {
+    // user 2026-12-08: đi TỪNG HĐ — registrationId = chỉ YC HĐ/PL vừa tạo; không truyền (nút Tiếp tục) = chỉ YC đang chờ BGĐ.
+    async function llRunAutoApprove(opportunityId, { stopAfterBgd = false, registrationId = null } = {}) {
       const bgdEmail = toLoginEmail(llAuto.bgd.value.trim());
       const cmEmail = toLoginEmail(llAuto.cm.value.trim());
       if (!bgdEmail || !cmEmail) { llS4Line('✗ Cần tài khoản BGĐ duyệt và CM duyệt.', true); llS4Bar.mark('bgd', 'err'); return false; }
@@ -2112,10 +2233,14 @@
       let regCodes = [];
       const apLine = llS4Line('⏳ Đang duyệt HĐ/PL bên BMS…');
       try {
-        const resp = await api.generate('registration.approve-bms', { bearerToken: bgdToken, opportunityId });
+        const resp = await api.generate('registration.approve-bms', {
+          bearerToken: bgdToken, opportunityId,
+          ...(registrationId ? { registrationIds: String(registrationId) } : { onlyPending: 'true' }),
+        });
         regCodes = resp.result.data.regCodes || [];
         apLine.textContent = `✓ BMS duyệt xong — CMR: ${regCodes.join(', ') || '(không có)'}`;
       } catch (err) { apLine.textContent = '✗ Duyệt BMS lỗi: ' + (err.message || err); apLine.classList.add('is-error'); llS4Bar.mark('bgd', 'err'); return false; }
+      s5.codes.value = ''; // Bước 5 chỉ nhận HĐ của lượt này (không cộng dồn HĐ cũ của cơ hội)
       if (!regCodes.length) { llS4Line('⚠ Không tìm được Mã YC (CMR code) nào — dừng ở đây', true); llS4Bar.mark('bgd', 'err'); return false; }
       llS4Bar.mark('bgd', 'ok');
       if (stopAfterBgd) { llS4Line('■ Dừng sau BGĐ duyệt (theo thanh "Chạy tới").'); return true; }
@@ -2125,10 +2250,8 @@
       let cmToken;
       try { cmToken = (await getCachedOrFreshNewCmToken(cmEmail)).token; cmLine.textContent = `✓ new-CM token OK (${cmEmail})`; }
       catch (err) { cmLine.textContent = '✗ Lấy new-CM token lỗi: ' + (err.message || err); cmLine.classList.add('is-error'); llS4Bar.mark('cm', 'err'); return false; }
-      let oldCmToken = null;
-      const oldLine = llS4Line(`⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`);
-      try { oldCmToken = (await getCachedOrFreshCmToken(cmEmail)).token; oldLine.textContent = `✓ old-CM token OK (${cmEmail})`; }
-      catch (err) { oldLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err); oldLine.classList.add('is-error'); }
+      // user 2026-12-08: chỉ làm trên new-CM — bỏ bước lấy old-CM token + "Sync BMS v2" (registration.approve-cm).
+      const oldCmToken = null;
       for (const regCode of regCodes) {
         const line = llS4Line(`⏳ new-CM thực hiện YCHD LL ${regCode} (tạo HĐ/PL — có thể mất >20s)…`);
         let newCmDone = false;
@@ -2170,7 +2293,7 @@
           llPipe.mark('b4', ok ? 'ok' : 'err');
         } finally { llS4Resume.disabled = false; llS4Submit.disabled = false; }
       },
-    }, '↻ Tiếp tục: BGĐ + CM duyệt các YC HĐ/PL đã gửi của cơ hội');
+    }, '↻ Tiếp tục: BGĐ + CM duyệt các YC HĐ/PL đang chờ duyệt của cơ hội');
     // --- Tạo YCHD/PL: lưu nháp (đặt contractValue) → lưu cước chi tiết → gửi chính thức ---
     const llS4Submit = UI.h('button', {
       class: 'btn-generate', type: 'button',
@@ -2180,8 +2303,12 @@
         if (!svc) { llS4Line('✗ Chọn loại dịch vụ (đã KS Thành công).', true); return; }
         const ticked = llS4Ticked();
         if (!ticked.length) { llS4Line('✗ Chưa tick địa chỉ nào.', true); return; }
+        const noKey = ticked.filter((r) => !r.row.refKey).map((r) => r.row.registrationCode);
+        if (noKey.length) { llS4Line(`✗ ${noKey.join(', ')}: chưa có mã liên kết BMS (refKey) — gửi sẽ bị thiếu địa chỉ. Bỏ tick hoặc tải lại Bước 4.`, true); return; }
         // Chưa bấm "Thêm chi tiết" (mọi dòng = 0) → tự điền như BMS.
-        if (ticked.every((r) => !Number(r.initialEl.value) && !Number(r.monthlyEl.value))) llS4AddDetails();
+        // Σ từng dòng lệch tổng ở trên (vd chưa tính lại) → chia lại; khớp rồi thì giữ nguyên (tôn trọng chỉnh tay từng dòng).
+        const sumA = ticked.reduce((t, r) => t + Number(r.initialEl.value || 0), 0), sumB = ticked.reduce((t, r) => t + Number(r.monthlyEl.value || 0), 0);
+        if (sumA !== Number(llS4.initial.value || 0) || sumB !== Number(llS4.monthly.value || 0)) llS4Distribute();
         const fee = ticked.reduce((s, r) => s + Number(r.initialEl.value || 0), 0);
         const monthly = ticked.reduce((s, r) => s + Number(r.monthlyEl.value || 0), 0);
         if (fee + monthly <= 0) { llS4Line('✗ Nhập Cước 1 lần và/hoặc Cước tháng (tổng > 0).', true); return; }
@@ -2229,7 +2356,7 @@
           l3.textContent = `✓ [3/3] Đã tạo Yêu cầu HĐ/PL trên BMS — ${d.refCode} · contractValue ${fmtVnd(d.contractValue)} · ${d.status}`;
           llS4Bar.mark('submit', 'ok');
           let ok4 = true;
-          if (stop4 === 'bgd' || stop4 === 'cm') { cur4 = 'bgd'; ok4 = await llRunAutoApprove(llOppCode, { stopAfterBgd: stop4 === 'bgd' }); }
+          if (stop4 === 'bgd' || stop4 === 'cm') { cur4 = 'bgd'; ok4 = await llRunAutoApprove(llOppCode, { stopAfterBgd: stop4 === 'bgd', registrationId: svc.registrationId }); }
           else llS4Line('■ Dừng sau Gửi YC tạo HĐ/PL (theo thanh "Chạy tới") — chưa duyệt BGĐ/CM.');
           llPipe.mark('b4', ok4 ? 'ok' : 'err');
           if (ok4 && stop4 === 'cm') llPipe.mark('b5', null);
@@ -2245,12 +2372,15 @@
       { key: 'charge', label: 'Lưu cước chi tiết' },
       { key: 'submit', label: 'Gửi YC tạo HĐ/PL (BMS)' },
       { key: 'bgd', label: 'BGĐ duyệt' },
-      { key: 'cm', label: 'CM tạo HĐ/PL + sync BMS v2' },
+      { key: 'cm', label: 'new-CM tạo HĐ/PL' },
     ], { initial: 'cm' });
     const llFeePanel = UI.h('section', { class: 'll-panel' },
       UI.h('div', { class: 'll-panel-title' }, 'BMS · BƯỚC 2 — TẠO YÊU CẦU HĐ/PL'),
       field('Loại dịch vụ * (chỉ dịch vụ đã có phiếu KS cuối cùng Thành công)', llS4.service),
       llS4Info,
+      // user 2026-12-07: cụm điều khoản/cước/liên hệ đã có mặc định → gập lại, cần sửa thì bấm mở.
+      UI.h('details', { class: 'll-fold' },
+      UI.h('summary', { class: 'll-panel-title' }, 'THÔNG TIN HĐ/PL · CƯỚC · LIÊN HỆ'),
       UI.h('div', { class: 'field-grid' },
         field('Phân loại hợp đồng', llS4.typeContract),
         field('Hình thức thanh toán', llS4.payMethod)),
@@ -2268,10 +2398,9 @@
       UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => llBillingGrp.add() }, '+ Thêm cụm liên hệ thu cước'),
       UI.h('div', { class: 'll-panel-title', style: 'margin-top:12px' }, 'LIÊN HỆ KỸ THUẬT'),
       llTechGrp.el,
-      UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => llTechGrp.add() }, '+ Thêm cụm liên hệ kỹ thuật'),
+      UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => llTechGrp.add() }, '+ Thêm cụm liên hệ kỹ thuật')),
       UI.h('div', { class: 'll-panel-head', style: 'margin-top:12px' },
-        UI.h('div', { class: 'll-panel-title' }, 'THÔNG TIN TRIỂN KHAI (ĐỊA CHỈ KS THÀNH CÔNG)'),
-        UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: llS4AddDetails }, 'Thêm chi tiết')),
+        UI.h('div', { class: 'll-panel-title' }, 'THÔNG TIN TRIỂN KHAI (ĐỊA CHỈ KS THÀNH CÔNG)')), // nút "Thêm chi tiết" bỏ — cước tự điền
       UI.h('div', { class: 'll-table-wrap' },
         UI.h('table', { class: 'll-table' },
           UI.h('thead', null, UI.h('tr', null, UI.h('th', null, llS4CheckAll),
@@ -2280,9 +2409,8 @@
       UI.h('div', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0 4px; border-top: 1px solid var(--ink-700); margin-top: 6px; flex-wrap: wrap;' },
         UI.h('span', null, 'Tài khoản BGĐ duyệt:'), llAuto.bgd,
         UI.h('span', null, '  CM duyệt:'), llAuto.cm,
-        UI.h('span', { class: 'hint' }, '— chọn tới "BGĐ duyệt"/"CM tạo HĐ/PL" là phê duyệt thật')),
-      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
-      llS4Bar.el,
+        UI.h('span', { class: 'hint' }, '— phê duyệt thật')),
+      // llS4Bar.el, — user 2026-12-07: bỏ thanh tiến trình từ Bước 2 trở đi (mặc định chạy hết)
       llS4Submit, // nút ở DƯỚI CÙNG như Bước 1
       llS4Resume,
       llS4Status);
@@ -2302,14 +2430,14 @@
         UI.h('div', { class: 'll-panel-head' },
           UI.h('div', { class: 'll-panel-title' }, 'DANH SÁCH KHẢO SÁT ', llS2CountEl),
           UI.h('button', { class: 'btn-generate ll-add-btn', type: 'button', onclick: () => llOpenAddForm() }, '+ Thêm mới')),
-        llS2AddForm,
+        // llS2AddForm → nằm trong popup llS2Modal (gắn vào body)
         UI.h('div', { class: 'll-table-wrap' },
           UI.h('table', { class: 'll-table' },
             UI.h('thead', null, UI.h('tr', null,
               ...['STT', 'Mã PĐK', 'Loại khảo sát', 'Vùng kinh doanh', 'Chi nhánh', 'Địa chỉ khảo sát', 'Người liên hệ', 'Trạng thái', 'Thao tác']
                 .map((t) => UI.h('th', null, t)))),
             llS2TableBody))),
-      llS2Bar.el,
+      // llS2Bar.el, — user 2026-12-07: bỏ thanh tiến trình từ Bước 2 trở đi (mặc định chạy hết)
       llS2SubmitButton, // nút ở DƯỚI CÙNG như Bước 1
       llS2Status);
 
@@ -2318,7 +2446,8 @@
     // Access "FTI" + phương án + Thành công → Core + phương án + Thành công) → Kết quả cuối cùng
     // = Thành công. Backend: ll.approve-survey (body bắt từ request thật, xem generator).
     const S3_PORTS = ['1710', '1711', '1712', '1713', '1714', '1715']; // 100M..400G — đúng list popup BMS
-    const S3_CHANNELS = [['6100', 'ONNET'], ['6101', 'OFFNET — qua hạ tầng FPT'], ['6102', 'OFFNET — không qua hạ tầng FPT']];
+    const S3_CHANNELS = [['6100', 'ONNET (đơn vị Hạ tầng FTI / TIN / PNC)'], ['6101', 'OFFNET — qua hạ tầng FPT (đơn vị ISP Khác)'],
+      ['6102', 'OFFNET — không qua hạ tầng FPT (đơn vị ISP Khác)']];
     const s3 = {
       code: UI.h('input', { class: 'app-input', type: 'text', placeholder: 'HNDK002149 (tự điền sau bước 2, hoặc chọn ở danh sách Mã khảo sát dưới)' }),
       channelType: UI.h('select', { class: 'app-select' },
@@ -2555,10 +2684,11 @@
                 resp = await api.generate('ll.approve-survey', approveParams(tok));
               }
               const list = resp.result.data.surveys || [];
-              const ok = list.filter((x) => /Thành công|Không thành công|Dừng sau|Đã xử lý hoàn tất/.test(x.status)).length;
+              // Phiếu có ⚠ (generator kiểm lại thấy THIẾU dữ liệu thật) không được tính là xong — fix 2026-12-08.
+              const ok = list.filter((x) => !(x.missing && x.missing.length) && /Thành công|Không thành công|Dừng sau|Đã xử lý hoàn tất/.test(x.status)).length;
               line.textContent = `${ok === list.length ? '✓' : '⚠'} ${code}: ${ok}/${list.length} khảo sát Thành công`;
               if (ok !== list.length) { line.classList.add('is-error'); s3AllOk = false; }
-              list.forEach((x) => s3Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI/.test(x.status) ? ' is-error' : '') },
+              list.forEach((x) => s3Status.appendChild(UI.h('div', { class: 'autoflow-line' + (/LỖI|⚠/.test(x.status) ? ' is-error' : '') },
                 `• ${x.registrationCode || ''} ${llUnitLabel(x)}(khảo sát `,
                 UI.h('a', { href: `https://ftms-stag.fpt.net/sm/v2/ll/surveys/${x.surveyId}`, target: '_blank', rel: 'noopener noreferrer' }, String(x.surveyId)),
                 `): ${x.status}`)));
@@ -2582,19 +2712,19 @@
       UI.h('div', { class: 'field-grid' },
         field('Loại khảo sát', s3.channelType, 'chọn để tải Mã khảo sát của cơ hội bên dưới'),
         field('Tài khoản duyệt *', s3.approver, 'cũng là NV kỹ thuật FTI follow')),
-      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
-      s3Bar.el,
+      // s3Bar.el, — user 2026-12-07: bỏ thanh tiến trình từ Bước 2 trở đi (mặc định chạy hết)
       UI.h('section', { class: 'll-panel' },
         UI.h('div', { class: 'll-panel-title' }, 'MÃ KHẢO SÁT'),
         field('Mã cơ hội', s3.oppCode, 'danh sách Mã khảo sát dưới đây đang tải theo cơ hội này'),
         s3CodesStatus, s3CodesBody),
-      UI.h('section', { class: 'll-panel' },
-        UI.h('div', { class: 'll-panel-title' }, 'THÔNG TIN DỊCH VỤ KHẢO SÁT'),
+      // user 2026-12-07: 2 cụm dưới đã điền sẵn mặc định → gập lại, cần sửa thì bấm mở.
+      UI.h('details', { class: 'll-panel ll-fold' },
+        UI.h('summary', { class: 'll-panel-title' }, 'THÔNG TIN DỊCH VỤ KHẢO SÁT'),
         UI.h('div', { class: 'field-grid' },
           field('Port Interface *', s3.port), field('Yêu cầu cáp *', s3.cableReq),
           field('Chuẩn đấu nối *', s3.connector), s3CableTypeField)),
-      UI.h('section', { class: 'll-panel' },
-        UI.h('div', { class: 'll-panel-title' }, 'GIÁM SÁT KHẢO SÁT'),
+      UI.h('details', { class: 'll-panel ll-fold' },
+        UI.h('summary', { class: 'll-panel-title' }, 'GIÁM SÁT KHẢO SÁT'),
         UI.h('div', { class: 'field-grid' },
           field('Thuê bao — Đơn vị *', s3.subUnit, 'TIN/PNC: tự động duyệt bằng tài khoản PTS mặc định (HuyenNHK/vanmtt3), không chỉnh sửa được'),
           s3AccUnitField),
@@ -2637,8 +2767,34 @@
     const s5ListStatus = UI.h('div', { class: 'hint' }, '');
     const s5ListBody = UI.h('div', { class: 'll-codes-list' });
     const LL_DEP_UNIT = { 511: 'Hạ tầng FTI', 502: 'TIN', 503: 'PNC', 504: 'ISP Khác', 509: 'TIN/PNC' };
+    // Gói dịch vụ (Thông tin dịch vụ triển khai) — bắt buộc với các loại dưới (bundle SM llLookup.enum, 2026-12-08).
+    // Loại chỉ có 1 gói → tự chọn; nhiều gói → dropdown cho chọn (mặc định gói isDefault). Chỉ sửa được khi phiếu CHƯA phân công.
+    const LL_NEED_PACKAGE = new Set([11001, 11004, 11005, 11010, 11011, 11012, 11013, 11014, 11017, 11019]);
+    const llPkgCache = {};
+    const s5PkgSelects = new Map(); // deployCode → <select> gói dịch vụ
+    async function llS5AttachPackage(it, slot) {
+      try {
+        const d = await llGetRaw(`deploys/${encodeURIComponent(it.registrationAddressCode)}/${encodeURIComponent(it.deployCode)}`);
+        const st = Number(d?.registration?.serviceTypeId);
+        if (!LL_NEED_PACKAGE.has(st)) return;
+        if (!llPkgCache[st]) llPkgCache[st] = await llGet(`lookups/sub-service-configs?parentCode=${st}`);
+        const pk = llPkgCache[st] || [];
+        const cur = d?.serviceConfigAddress?.subServiceConfigCode;
+        const nameOfPk = (c) => (pk.find((x) => String(x.code) === String(c)) || {}).name || c;
+        if (cur != null && cur !== '') { slot.textContent = `Gói: ${nameOfPk(cur)}`; return; }
+        if (String(d?.deploy?.finalStatusCode) !== '0' && d?.deploy?.finalStatusCode != null) { slot.textContent = '⚠ Gói dịch vụ trống (phiếu đã phân công — SM không cho sửa)'; slot.style.color = 'var(--coral-400)'; return; }
+        const sel = UI.h('select', { class: 'app-select', style: 'width:auto;min-width:180px;padding:2px 6px' },
+          ...pk.map((x) => opt(x.code, x.name + (x.isDefault ? ' (mặc định)' : ''))));
+        // SM có loại đánh dấu 2 gói isDefault (vd 11012: GIA NIX + NIX Only) → ưu tiên gói trùng mã loại dịch vụ.
+        const def = pk.find((x) => String(x.code) === String(st)) || pk.find((x) => x.isDefault) || pk[0];
+        if (def) sel.value = String(def.code);
+        if (pk.length <= 1) sel.disabled = true; // chỉ 1 gói → tự chọn
+        s5PkgSelects.set(it.deployCode, sel);
+        slot.innerHTML = ''; slot.append('Gói dịch vụ *: ', sel);
+      } catch (e) { slot.textContent = '⚠ Không tải được Gói dịch vụ: ' + (e.message || e); }
+    }
     async function llS5LoadList() {
-      s5ListBody.innerHTML = '';
+      s5ListBody.innerHTML = ''; s5PkgSelects.clear();
       const codes = s5.codes.value.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean);
       if (!codes.length) { s5ListStatus.textContent = 'Nhập HĐ/PL/mã phiếu ĐK rồi bấm "Tải danh sách phiếu".'; return; }
       s5ListStatus.textContent = '⏳ Đang tải phiếu triển khai…';
@@ -2666,9 +2822,11 @@
           const cb = UI.h('input', { type: 'checkbox', checked: !done && !unsupported, dataset: { deploy: it.deployCode } });
           if (done || unsupported) cb.disabled = true;
           cb.addEventListener('change', sync); cbs.push(cb);
+          const pkgSlot = UI.h('span', { class: 'hint', style: 'font-size:12px' });
           s5ListBody.appendChild(UI.h('label', { class: 'll-check' + (unsupported ? ' is-muted' : ''), style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' + (unsupported ? ';opacity:.6' : '') }, cb,
             UI.h('span', null, `${it.deployCode} — ${it.registrationAddressCode} — ${LL_CH_NAMES[it.channelTypeCode] || it.channelTypeName || ''} · ${LL_DEP_UNIT[it.subscriptionCode] || it.subscriptionCode || '?'} — ${it.finalStatusName || ''}`
-              + (done ? ' ✓' : '') + (unsupported ? ` — ⛔ chưa hỗ trợ (${unsupported})` : ''))));
+              + (done ? ' ✓' : '') + (unsupported ? ` — ⛔ chưa hỗ trợ (${unsupported})` : '')), pkgSlot));
+          if (!done && !unsupported) llS5AttachPackage(it, pkgSlot);
         });
         sync();
         s5ListStatus.textContent = `${list.length} phiếu triển khai. Phiếu ⛔ là loại tool chưa hỗ trợ (không tick được); phiếu đã Thành công bỏ qua.`;
@@ -2701,7 +2859,8 @@
             const line = UI.h('div', { class: 'autoflow-line' }, `⏳ Duyệt triển khai ${code}…`);
             s5Status.appendChild(line);
             try {
-              const params = (smToken) => ({ smToken, deployCode: code, stopAfter: s5.stopAfter.value });
+              const params = (smToken) => ({ smToken, deployCode: code, stopAfter: s5.stopAfter.value,
+                subServiceConfigCode: s5PkgSelects.get(code)?.value || '' });
               let resp;
               try { resp = await api.generate('ll.approve-deploy', params(tok)); }
               catch (e1) {
@@ -2745,11 +2904,9 @@
       UI.h('section', { class: 'll-panel' },
         UI.h('div', { class: 'll-panel-head' }, UI.h('div', { class: 'll-panel-title' }, 'PHIẾU TRIỂN KHAI'), s5LoadBtn),
         s5ListStatus, s5ListBody),
-      UI.h('div', { class: 'll-panel-title', style: 'margin-top:4px' }, 'CHẠY TỚI (bấm để chọn)'),
-      s5Bar.el,
+      // s5Bar.el, — user 2026-12-07: bỏ thanh tiến trình từ Bước 2 trở đi (mặc định chạy hết)
       UI.h('div', { class: 'hint opp-lookup-status' },
-        'ONNET: Thuê bao (Hạ tầng FTI hoặc TIN/PNC — tool tự gửi PTS, tiếp nhận/phân công/cập nhật kết quả) → Access (Tổ FTI) → Thông số cấu hình → Thông số FTI → Vật tư FTI → Kết quả cuối = Thành công. '
-        + '⛔ Chưa hỗ trợ (tool bỏ qua, báo rõ): kênh OFFNET / ISP Khác (cần nghiệm thu PL trên BMO), FTTH, SDwan+FTTH, SD-WAN gói 40/70/120/200.'),
+        '⛔ Chưa hỗ trợ (tool bỏ qua, báo rõ): kênh OFFNET / ISP Khác (cần nghiệm thu PL trên BMO), FTTH, SDwan+FTTH, SD-WAN gói 40/70/120/200.'),
       s5Button, // nút ở DƯỚI CÙNG như Bước 1
       s5Status);
     llPipe.target('b1', llSurveyBody); llPipe.target('b2', llStep2Body); llPipe.target('b3', llStep3Body);
@@ -5548,7 +5705,7 @@
       footer.innerHTML = '';
       if (pageKind === 'll') {
         const sv = currentLlSurvey();
-        body.appendChild(llPipe.el);
+        llPipe.mount(body);
         if (sv && sv.pending) {
           // Đã có work khảo sát → bỏ Bước 1, vào thẳng Bước 2 với workId có sẵn.
           llS2WorkIdInput.value = sv.workId;
@@ -5575,12 +5732,21 @@
           body.appendChild(llStep5Body);
           llEnsureStep3Lookups().catch(() => {});
           prepareLlStep2();
-        } else if (llSurveys.size === 0 && typeSelect.options.length) {
+        } else if (llOppCode && llSurveys.size === 0 && typeSelect.options.length) { // chỉ khi ĐÃ tra Mã CH (trước khi nhập, dropdown có 1 dòng placeholder)
           // Cơ hội đã tạo phiếu cho mọi dịch vụ (dropdown trống) → vẫn cho Duyệt phiếu (B3) + Tạo HĐ/PL (B4).
           body.appendChild(llStep3Body);
           body.appendChild(llStep4Body);
           body.appendChild(llStep5Body);
           llEnsureStep3Lookups().catch(() => {});
+        } else {
+          // user 2026-12-08: chưa nhập Mã cơ hội vẫn hiện đủ Bước 1→5 để xem/điền trước
+          // (bấm chạy khi chưa có cơ hội thì từng bước tự báo thiếu). Không gọi lookup SM vì chưa có tk Sale.
+          body.appendChild(llSurveyBody);
+          body.appendChild(UI.h('div', { class: 'gen-body', style: 'padding-top: 0;' }, submitLlSurveyButton));
+          body.appendChild(llStep2Body);
+          body.appendChild(llStep3Body);
+          body.appendChild(llStep4Body);
+          body.appendChild(llStep5Body);
         }
       } else if (!meta || !meta.supported) {
         body.appendChild(unsupportedBody);

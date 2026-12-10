@@ -166,6 +166,16 @@ public class LlInsertBmsRegistrationGenerator implements Generator {
             idx++;
         }
         if (deploy.isEmpty()) throw new GeneratorException("Chưa có địa chỉ triển khai nào được chọn (listDeployAddress rỗng hoặc chọn sai).");
+        // Fix 2026-12-08: địa chỉ được chọn mà BMS không có trong listDeployAddress trước đây bị BỎ ÂM THẦM
+        // (HĐ HNLC01944: chọn 5, HĐ chỉ có 2) → dừng, báo rõ thay vì tạo HĐ thiếu địa chỉ.
+        if (!pickedKeys.isEmpty()) {
+            java.util.Set<String> found = new java.util.HashSet<>();
+            for (JsonNode d : deploy) found.add(d.path("refCodeIntegrated").asText(""));
+            List<String> missing = pickedKeys.stream().filter(k -> !found.contains(k)).sorted().toList();
+            if (!missing.isEmpty())
+                throw new GeneratorException("BMS chưa có " + missing.size() + " địa chỉ được chọn trong YC HĐ/PL (listDeployAddress): "
+                    + String.join(", ", missing) + " — chưa tạo YC để tránh HĐ thiếu địa chỉ. Kiểm tra khảo sát các địa chỉ này rồi tải lại Bước 4.");
+        }
         int locationId = (int) Params.optInt(p, "locationId", 0);
         if (locationId == 0) locationId = deploy.get(0).path("location").asInt(4);
 

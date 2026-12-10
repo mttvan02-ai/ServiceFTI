@@ -73,7 +73,13 @@ public class ApproveRegistrationGenerator implements Generator {
                         .defaultValue(0)
                         .hint("Khi cơ hội có nhiều dịch vụ, chỉ duyệt YCTHD của 1 dịch vụ đã tạo. Để 0 = duyệt mọi registration PENDING (backward compat)."),
                 ParamSpec.text("reason").label("Ý kiến phê duyệt")
-                        .defaultValue("Phe duyet tu dong qua tool")
+                        .defaultValue("Phe duyet tu dong qua tool"),
+                // LL (user 2026-12-08): đi TỪNG HĐ — chỉ duyệt các registrationId này (cách nhau dấu phẩy).
+                // Để trống = toàn bộ dịch vụ của cơ hội (hành vi cũ, iVoice/SM vẫn dùng).
+                ParamSpec.text("registrationIds").label("Chỉ các registrationId")
+                        .hint("tuỳ chọn, cách nhau dấu phẩy — trống = tất cả dịch vụ của cơ hội"),
+                // true = bỏ qua YC đã BGĐ duyệt từ trước (chỉ lấy YC đang chờ duyệt).
+                ParamSpec.text("onlyPending").label("Chỉ YC đang chờ duyệt (true/false)").defaultValue("false")
         );
     }
 
@@ -84,6 +90,11 @@ public class ApproveRegistrationGenerator implements Generator {
         String opportunityId = Params.requireString(p, "opportunityId");
         int targetRegistrationId = (int) Params.optInt(p, "targetRegistrationId", 0);
         String reason = Params.optString(p, "reason", "Phe duyet tu dong qua tool");
+        java.util.Set<Integer> onlyIds = new java.util.HashSet<>();
+        for (String x : Params.optString(p, "registrationIds", "").split("[,\\s]+")) {
+            if (!x.isBlank()) onlyIds.add(Integer.parseInt(x.trim()));
+        }
+        boolean onlyPending = Boolean.parseBoolean(Params.optString(p, "onlyPending", "false").trim());
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -108,6 +119,7 @@ public class ApproveRegistrationGenerator implements Generator {
                 trace(log, "registrationId " + registrationId + " != target " + targetRegistrationId + " — bỏ qua");
                 continue;
             }
+            if (!onlyIds.isEmpty() && !onlyIds.contains(registrationId)) continue; // không phải HĐ đang xử lý
             // bgdApprovalStatus null/missing = cơ hội mới chỉ CẤP registrationId cho service
             // nhưng CHƯA tạo YCHD (hay gặp ở cơ hội nhiều dịch vụ, chỉ tạo YCHD 1 cái).
             // KHÔNG được coi null = PENDING rồi gọi duyệt — bản ghi rỗng sẽ trả
@@ -119,6 +131,10 @@ public class ApproveRegistrationGenerator implements Generator {
             int currentStatus = svc.path("bgdApprovalStatus").asInt(PENDING);
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("registrationId", registrationId);
+            if (currentStatus == APPROVED && onlyPending) {
+                trace(log, "registrationId " + registrationId + " đã BGĐ duyệt từ trước — bỏ qua (onlyPending)");
+                continue;
+            }
             if (currentStatus == APPROVED) {
                 trace(log, "registrationId " + registrationId + " already approved, skipping");
                 row.put("skipped", true);

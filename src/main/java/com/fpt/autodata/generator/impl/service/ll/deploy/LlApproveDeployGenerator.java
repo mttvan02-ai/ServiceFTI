@@ -77,6 +77,7 @@ public class LlApproveDeployGenerator implements Generator {
         return List.of(
             ParamSpec.password("smToken").label("SM token (tài khoản kỹ thuật duyệt triển khai)").required(),
             ParamSpec.text("deployCode").label("Mã triển khai (HNTK…), mã địa chỉ (HNDK…-0001-001), mã phiếu ĐK (HNDK…) hoặc số HĐ/PL").required(),
+            ParamSpec.text("subServiceConfigCode").label("Gói dịch vụ (code) — trống = gói mặc định (isDefault) của loại dịch vụ"),
             ParamSpec.text("blockId").label("Tổ triển khai Access (FTI = 999999)").defaultValue(String.valueOf(FTI_BLOCK_ID)),
             ParamSpec.text("stopAfter").label("Dừng sau bước (subscription | access | core | fti | materials) — trống = chạy tới Kết quả cuối cùng")
         );
@@ -111,7 +112,9 @@ public class LlApproveDeployGenerator implements Generator {
             r.put("registrationAddressCode", addrCode);
             r.put("channelType", row.path("channelTypeName").asText());
             try {
+                r.put("_pkg", Params.optString(p, "subServiceConfigCode", "").trim()); // gói user chọn ở UI (đọc trong ensureServicePackage)
                 r.put("status", approveOne(addrCode, dCode, token, blockId, stopAfter, img, log, r));
+                r.remove("_pkg");
             } catch (RuntimeException e) {
                 r.put("status", "LỖI: " + e.getMessage());
                 log.add(dCode + ": " + e.getMessage());
@@ -127,6 +130,48 @@ public class LlApproveDeployGenerator implements Generator {
             .build();
     }
 
+    /** Loại dịch vụ mà màn triển khai SM bắt buộc chọn "Gói dịch vụ" (llLookup.enum Jt, bundle 2026-12-08). */
+    private static final java.util.Set<Integer> NEED_SERVICE_PACKAGE =
+        java.util.Set.of(11001, 11004, 11005, 11010, 11011, 11012, 11013, 11014, 11017, 11019);
+
+    private void ensureServicePackage(String addrCode, JsonNode d, int svc, String token, List<String> log, Map<String, Object> r) {
+        if (!NEED_SERVICE_PACKAGE.contains(svc)) return;
+        String cur = d.path("serviceConfigAddress").path("subServiceConfigCode").asText("");
+        if (!cur.isBlank() && !"null".equals(cur)) { r.put("servicePackage", cur); return; }
+        JsonNode list = mustOk(api.call("GET", "lookups/sub-service-configs?parentCode=" + svc, token, null), "lookups/sub-service-configs").path("data");
+        if (!list.isArray() || list.isEmpty()) throw new GeneratorException("Loại dịch vụ " + svc + " bắt buộc Gói dịch vụ nhưng danh sách gói trống.");
+        JsonNode pick = list.get(0);
+        for (JsonNode x : list) if (x.path("isDefault").asBoolean(false)) { pick = x; break; }
+        // SM có loại đánh dấu 2 gói isDefault (vd 11012: GIA NIX + NIX Only) → ưu tiên gói trùng mã loại dịch vụ.
+        for (JsonNode x : list) if (String.valueOf(svc).equals(x.path("code").asText())) { pick = x; break; }
+        String want = String.valueOf(r.getOrDefault("_pkg", ""));
+        if (!want.isBlank()) {
+            JsonNode chosen = null;
+            for (JsonNode x : list) if (want.equals(x.path("code").asText())) { chosen = x; break; }
+            if (chosen == null) throw new GeneratorException("Gói dịch vụ " + want + " không thuộc loại dịch vụ " + svc + ".");
+            pick = chosen;
+        }
+        JsonNode reg = d.path("registration");
+        JsonNode ad = d.path("registrationAddress");
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("registrationId", reg.path("id").asLong());
+        b.put("subServiceConfigCode", pick.path("code").asLong());
+        b.put("portInterfaceCode", textOrNull(reg, "portInterfaceCode"));
+        b.put("cableRequestCode", textOrNull(reg, "cableRequestCode"));
+        b.put("cableTypeRefId", reg.path("cableTypeRefId").isNumber() ? reg.path("cableTypeRefId").asLong() : null);
+        b.put("connectorStandardCode", textOrNull(reg, "connectorStandardCode"));
+        b.put("cableTypeInternationalCode", textOrNull(ad, "cableTypeInternationalCode"));
+        b.put("idcDevicePort", textOrNull(ad, "idcDevicePort"));
+        mustOk(api.call("PUT", "deploys/" + addrCode + "/service", token, b), "Cập nhật thông tin dịch vụ triển khai (Gói dịch vụ)");
+        r.put("servicePackage", pick.path("name").asText());
+        log.add(addrCode + ": Gói dịch vụ = " + pick.path("name").asText() + " (" + pick.path("code").asText() + ")");
+    }
+
+    private static String textOrNull(JsonNode n, String k) {
+        JsonNode v = n.path(k);
+        return v.isMissingNode() || v.isNull() || v.asText().isBlank() ? null : v.asText();
+    }
+
     private String approveOne(String addrCode, String dCode, String token, int blockId, String stopAfter,
                               byte[] img, List<String> log, Map<String, Object> r) {
         JsonNode d = mustOk(api.call("GET", "deploys/" + addrCode + "/" + dCode, token, null), "GET deploy " + dCode).path("data");
@@ -137,7 +182,18 @@ public class LlApproveDeployGenerator implements Generator {
         long id = dep.path("id").asLong();
         r.put("deployId", id);
         r.put("serviceTypeId", svc);
-        if (FINAL_SUCCESS.equals(dep.path("finalStatusCode").asText())) return "Thành công (đã có từ trước — bỏ qua)";
+        if (FINAL_SUCCESS.equals(dep.path("finalStatusCode").asText())) {
+            // Phiếu chạy bằng bản cũ: đã Thành công nhưng thiếu Gói dịch vụ → bổ sung.
+            if (NEED_SERVICE_PACKAGE.contains(svc) && d.path("serviceConfigAddress").path("subServiceConfigCode").asText("").isBlank()) {
+                try {
+                    ensureServicePackage(addrCode, d, svc, token, log, r);
+                    return "Thành công (đã có từ trước — đã bổ sung Gói dịch vụ " + r.get("servicePackage") + ")";
+                } catch (Exception e) {
+                    return "Thành công (đã có từ trước) — ⚠ THIẾU Gói dịch vụ, bổ sung lỗi: " + e.getMessage();
+                }
+            }
+            return "Thành công (đã có từ trước — bỏ qua)";
+        }
         boolean noAccessCore = SDWAN.contains(svc) || OFFNET.contains(channel);
         String now = LocalDateTime.now().format(DT);
         String tomorrow = LocalDate.now().plusDays(1).atStartOfDay().format(DT);
@@ -151,7 +207,13 @@ public class LlApproveDeployGenerator implements Generator {
         String sub = unit(dep, survey, "subscriptionCode");
         r.put("unit", sub);
         r.put("channelType", channel);
-        // Tạm chưa hỗ trợ (báo rõ, không thao tác gì trên phiếu): ISP Khác/OFFNET cần nghiệm thu PL trên BMO trước;
+        // 0. Thông tin dịch vụ triển khai — "Gói dịch vụ" BẮT BUỘC với một số loại (user báo 2026-12-08, HNTK009492
+        //    serviceType 11004 để trống). Reverse-engineer bundle SM index.DL29HJt-.js: form hiện ô subServiceConfigCode
+        //    khi serviceTypeId ∈ llLookup.enum "Jt"; lưu = PUT deploys/{registrationAddressCode}/service
+        //    {registrationId, subServiceConfigCode, portInterfaceCode, cableRequestCode, cableTypeRefId, connectorStandardCode,
+        //    cableTypeInternationalCode, idcDevicePort}; danh sách gói = GET lookups/sub-service-configs?parentCode={serviceTypeId}.
+        ensureServicePackage(addrCode, d, svc, token, log, r); // chạy TRƯỚC mọi bước: SM chỉ cho sửa khi phiếu chưa phân công
+        // Tạm chưa hỗ trợ (báo rõ; chỉ điền Gói dịch vụ ở trên, không thao tác gì khác): ISP Khác/OFFNET cần nghiệm thu PL trên BMO trước;
         // SD-WAN gói 11020–11023 đề nghị triển khai đi qua partner optimal-assign (chưa tự động được).
         if (OFFNET.contains(channel) || ISP_KHAC.equals(sub))
             return "Chưa hỗ trợ: triển khai OFFNET / ISP Khác (kênh " + channel + ") cần nghiệm thu phụ lục trên BMO — tool tạm chưa hỗ trợ.";
@@ -351,8 +413,9 @@ public class LlApproveDeployGenerator implements Generator {
             return "Đã Đề nghị triển khai (TIN/PNC, thiết bị " + dev.get("description") + ") — chờ TIN/PNC trả kết quả qua PTS"
                 + (url.isEmpty() ? "." : ". Link tích hẹn: " + url);
         }
-        // SM bắt hẹn > hiện tại → +2 phút (gần thực tế). Không chờ tới giờ hẹn: PTS UI cho đóng phiếu trước giờ hẹn.
-        LocalDateTime appt = LocalDateTime.now().withSecond(0).withNano(0).plusMinutes(2);
+        // SM bắt hẹn > hiện tại. +2 phút từng bị từ chối "Ngày - Giờ hẹn triển khai phải lớn hơn ngày giờ hiện tại"
+        // (HNTK009499, 2026-12-09) → lấy đầu giờ kế tiếp + 1 tiếng cho dư. Không chờ tới giờ hẹn: PTS cho đóng phiếu trước giờ hẹn.
+        LocalDateTime appt = LocalDateTime.now().withMinute(0).withSecond(0).withNano(0).plusHours(2);
         Map<String, Object> b = new LinkedHashMap<>();
         b.put("subscriptionCode", sub);
         b.put("appointmentDate", appt.format(DT));
