@@ -49,7 +49,10 @@ public class SmIvoiceGetBookingStatusGenerator implements Generator {
     public List<ParamSpec> params() {
         return List.of(
                 ParamSpec.password("smToken").label("SM Bearer token").required(),
-                ParamSpec.text("requestCode").label("Mã YCBS").required().hint("vd YCBS24685"),
+                ParamSpec.number("requestId").label("Request ID (ưu tiên)").defaultValue(0)
+                        .hint("ID số từ booking response — dùng GET /booking-requests/{id} trực tiếp"),
+                ParamSpec.text("requestCode").label("Mã YCBS (fallback)").defaultValue("")
+                        .hint("vd YCBS24685 — chỉ dùng khi không có requestId"),
                 ParamSpec.number("pageSize").label("PageSize tìm kiếm").defaultValue(50)
         );
     }
@@ -57,7 +60,8 @@ public class SmIvoiceGetBookingStatusGenerator implements Generator {
     @Override
     public GenerationResult generate(Map<String, Object> p) {
         String smToken     = Params.requireString(p, "smToken");
-        String requestCode = Params.requireString(p, "requestCode");
+        long   requestId   = Params.optInt(p, "requestId", 0);
+        String requestCode = Params.optString(p, "requestCode", "");
         int    pageSize    = (int) Params.optInt(p, "pageSize", 50);
 
         long t0 = System.currentTimeMillis();
@@ -65,40 +69,77 @@ public class SmIvoiceGetBookingStatusGenerator implements Generator {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(TIMEOUT_SECONDS)).build();
 
-        String url = SM_BASE + "/ivoice/api/booking-requests?page=1&pageSize=" + pageSize;
-        trace(log, "GET " + url + " (tìm " + requestCode + ")");
+        JsonNode found = null;
 
-        HttpRequest req = HttpRequest.newBuilder().uri(URI.create(url))
-                .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
-                .header("Accept", "application/json, text/plain, */*")
-                .header("Authorization", "Bearer " + smToken)
-                .header("Origin", "https://ftms-stag.fpt.net")
-                .header("Referer", "https://ftms-stag.fpt.net/")
-                .GET().build();
-
-        HttpResponse<String> resp;
-        try { resp = client.send(req, HttpResponse.BodyHandlers.ofString()); }
-        catch (Exception e) { throw new GeneratorException("Không kết nối SM: " + e.getMessage(), HttpStatus.BAD_GATEWAY, e); }
-
-        if (resp.statusCode() / 100 != 2) {
-            HttpStatus st = HttpStatus.resolve(resp.statusCode());
-            throw new GeneratorException("HTTP " + resp.statusCode() + ": " + resp.body(),
-                    st != null ? st : HttpStatus.BAD_GATEWAY, null);
+        // ── Ưu tiên: GET trực tiếp theo requestId ───────────────────────────
+        if (requestId > 0) {
+            String url = SM_BASE + "/ivoice/api/booking-requests/" + requestId;
+            trace(log, "GET " + url + " (direct by id)");
+            HttpRequest req = HttpRequest.newBuilder().uri(URI.create(url))
+                    .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Authorization", "Bearer " + smToken)
+                    .header("Origin", "https://ftms-stag.fpt.net")
+                    .header("Referer", "https://ftms-stag.fpt.net/")
+                    .GET().build();
+            try {
+                HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+                trace(log, "-> HTTP " + resp.statusCode());
+                if (resp.statusCode() / 100 == 2) {
+                    JsonNode root = MAPPER.readTree(resp.body());
+                    JsonNode data = root.path("data");
+                    // GET-by-id trả object đơn hoặc array; thử cả hai
+                    if (data.isObject() && data.has("id")) {
+                        found = data;
+                    } else if (data.isArray() && data.size() > 0) {
+                        found = data.get(0);
+                    }
+                    if (found != null) {
+                        requestCode = found.path("requestCode").asText(requestCode);
+                        trace(log, "✓ Found by id=" + requestId + " requestCode=" + requestCode);
+                    }
+                }
+            } catch (Exception e) {
+                trace(log, "⚠ GET-by-id lỗi: " + e.getMessage() + " — fallback sang list search");
+            }
         }
 
-        JsonNode root;
-        try { root = MAPPER.readTree(resp.body()); } catch (Exception e) { root = MAPPER.createObjectNode(); }
-
-        JsonNode data = root.path("data");
-        JsonNode rows = data.isArray() ? data : data.path("items");
-
-        JsonNode found = null;
-        if (rows.isArray()) {
-            for (JsonNode row : rows) {
-                if (requestCode.equalsIgnoreCase(row.path("requestCode").asText(""))) {
-                    found = row;
-                    break;
+        // ── Fallback: search theo requestCode trong danh sách ───────────────
+        if (found == null) {
+            String url = SM_BASE + "/ivoice/api/booking-requests?page=1&pageSize=" + pageSize;
+            trace(log, "GET " + url + " (search by requestCode=" + requestCode + ")");
+            HttpRequest req = HttpRequest.newBuilder().uri(URI.create(url))
+                    .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Authorization", "Bearer " + smToken)
+                    .header("Origin", "https://ftms-stag.fpt.net")
+                    .header("Referer", "https://ftms-stag.fpt.net/")
+                    .GET().build();
+            try {
+                HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() / 100 != 2) {
+                    HttpStatus st = HttpStatus.resolve(resp.statusCode());
+                    throw new GeneratorException("HTTP " + resp.statusCode() + ": " + resp.body(),
+                            st != null ? st : HttpStatus.BAD_GATEWAY, null);
                 }
+                JsonNode root = MAPPER.readTree(resp.body());
+                JsonNode data = root.path("data");
+                JsonNode rows = data.isArray() ? data : data.path("items");
+                if (rows.isArray()) {
+                    for (JsonNode row : rows) {
+                        boolean matchCode = !requestCode.isBlank() &&
+                                requestCode.equalsIgnoreCase(row.path("requestCode").asText(""));
+                        boolean matchId   = requestId > 0 && row.path("id").asLong(0) == requestId;
+                        if (matchCode || matchId) { found = row; break; }
+                    }
+                    if (found == null) {
+                        trace(log, "⚠ Không tìm thấy trong " + rows.size() + " records (page1)");
+                    }
+                }
+            } catch (GeneratorException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new GeneratorException("Không kết nối SM: " + e.getMessage(), HttpStatus.BAD_GATEWAY, e);
             }
         }
 
@@ -112,15 +153,15 @@ public class SmIvoiceGetBookingStatusGenerator implements Generator {
             status = found.path("status").asInt(-1);
             statusLabel = found.path("statusLabel").asText("");
             phoneNumbers = found.path("phoneNumbers").asText("");
-            // Approved khi acceptDate có giá trị HOẶC status=8 ("Hoàn tất book số")
+            if (requestCode.isBlank()) requestCode = found.path("requestCode").asText("");
             approved = (!acceptDate.isBlank() && !acceptDate.equals("null")) || status == 8;
-            trace(log, "✓ " + requestCode + " → status=" + status + "(" + statusLabel + ") acceptDate=" + acceptDate + " approved=" + approved);
-        } else {
-            trace(log, "⚠ Không tìm thấy " + requestCode + " trong " + (rows.isArray() ? rows.size() : 0) + " records");
+            trace(log, "✓ " + requestCode + " → status=" + status + "(" + statusLabel
+                    + ") acceptDate=" + acceptDate + " approved=" + approved);
         }
 
         return GenerationResult.builder(type())
                 .put("approved", approved)
+                .put("requestId", requestId)
                 .put("requestCode", requestCode)
                 .put("status", status)
                 .put("statusLabel", statusLabel)

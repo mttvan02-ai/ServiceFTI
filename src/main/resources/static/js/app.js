@@ -5286,11 +5286,35 @@
           lastBook1800RequestCode = requestCode;
           step1.textContent = `✓ [1/3] YCBS ${svcLabel}: id=${requestId}${requestCode ? ' (' + requestCode + ')' : ''}`;
 
-          // Poll duyệt
+          // Poll duyệt (hoặc tự duyệt qua GĐ SM token)
           const step2 = addL(`⏳ [2/3] Chờ duyệt YCBS id=${requestId}…`);
           let approved = false;
           let bookedPhones = items.flatMap(i => i.phoneNumbers);
-          const MAX_POLL = 20;
+
+          // Thử tự duyệt bằng tài khoản GĐ SM trước khi poll
+          const bgdAccountVal = bgdApprover1800Input.value.trim();
+          if (requestId > 0 && bgdAccountVal) {
+            try {
+              step2.textContent = `⏳ [2/3] Lấy SM token GĐ (${bgdAccountVal}) để duyệt YCBS…`;
+              const bgdLoginEmail = toLoginEmail(bgdAccountVal);
+              const { token: bgdSmToken } = await getCachedOrFreshSmToken(bgdLoginEmail);
+              step2.textContent = `⏳ [2/3] Gửi yêu cầu duyệt YCBS id=${requestId}…`;
+              const approveResp = await api.generate('ivoice.sm-approve-booking', {
+                smToken: bgdSmToken, requestId, note: 'Duyệt YCBS tự động',
+              });
+              const ad = approveResp.result.data;
+              if (ad.approved) {
+                approved = true;
+                step2.textContent = `✓ [2/3] YCBS id=${requestId} đã duyệt qua GĐ SM (${bgdAccountVal})`;
+              } else {
+                step2.textContent = `⚠ [2/3] GĐ SM gửi request nhưng YCBS chưa approved — thử endpoint khác hoặc poll…`;
+              }
+            } catch (apvErr) {
+              step2.textContent = `⚠ [2/3] Tự duyệt lỗi (${apvErr.message || apvErr}) — chuyển sang poll…`;
+            }
+          }
+
+          const MAX_POLL = approved ? 0 : 20;
           for (let attempt = 1; attempt <= MAX_POLL && requestId > 0; attempt++) {
             await new Promise(r => setTimeout(r, 3000));
             try {
@@ -5660,7 +5684,7 @@
         autoApprove1800,
         UI.h('span', { class: 'lbl' }, 'Tự động BGĐ duyệt + CM ghi nhận sau khi tạo xong'),
         UI.h('span', { class: 'hint' }, '— hành động thật, mặc định tắt'),
-        UI.h('span', null, 'BGĐ duyệt:'),
+        UI.h('span', null, 'GĐ SM duyệt YCBS + BGĐ duyệt YCHD:'),
         bgdApprover1800Input,
         UI.h('span', null, '  CM duyệt:'),
         cmApprover1800),
