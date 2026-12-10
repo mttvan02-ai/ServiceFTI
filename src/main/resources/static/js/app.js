@@ -5300,7 +5300,7 @@
               const { token: bgdSmToken } = await getCachedOrFreshSmToken(bgdLoginEmail);
               step2.textContent = `⏳ [2/3] Gửi yêu cầu duyệt YCBS id=${requestId}…`;
               const approveResp = await api.generate('ivoice.sm-approve-booking', {
-                smToken: bgdSmToken, requestId, note: 'Duyệt YCBS tự động',
+                smToken: bgdSmToken, requestId, requestCode,
               });
               const ad = approveResp.result.data;
               if (ad.approved) {
