@@ -540,7 +540,7 @@
       initial: num(1000000, { min: 0 }), monthly: num(2000000, { min: 0 }),
       auto: UI.h('input', { type: 'checkbox', checked: true }),
       bgd: inp('DuyVM4', { style: 'max-width:180px;display:inline-block' }),
-      cm: inp('demstaff.am', { style: 'max-width:180px;display:inline-block' }),
+      cm: inp('DuyVM4', { style: 'max-width:180px;display:inline-block' }),
     };
     const s2Status = UI.h('div', { class: 'autoflow-status' });
     const s2Line = lineOf(s2Status);
@@ -744,23 +744,12 @@
       const cl = s2Line(`⏳ Lấy new-CM token (${cmEmail})…`);
       const cmToken = (await getCachedOrFreshNewCmToken(cmEmail)).token;
       cl.textContent = `✓ new-CM token OK (${cmEmail})`;
-      let oldCm = null, oldCmTried = false;
       for (const regCode of regCodes) {
         const line = s2Line(`⏳ new-CM thực hiện YCHĐ ${regCode} (tạo HĐ/PL — có thể mất >20s)…`);
         try {
           const d = (await api.generate('ll.cm-execute', { cmToken, regCode })).result.data;
           line.textContent = `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
         } catch (e) { line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (e.message || e); line.classList.add('is-error'); s2Line('→ Duyệt DEM tay trên new-CM rồi chạy lại.'); continue; }
-        if (!oldCmTried) {
-          oldCmTried = true;
-          const ol = s2Line(`⏳ Lấy old-CM token (${cmEmail}) — có thể mất ~45s, đừng tải lại trang…`);
-          try { oldCm = (await getCachedOrFreshCmToken(cmEmail)).token; ol.textContent = '✓ old-CM token OK'; } catch (e) { ol.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (e.message || e); ol.classList.add('is-error'); }
-        }
-        if (oldCm) {
-          const sl = s2Line(`⏳ Sync BMS v2 (old-CM) cho ${regCode}…`);
-          try { const d = (await api.generate('registration.approve-cm', { cmToken: oldCm, regCode })).result.data; sl.textContent = `✓ BMS v2 sync xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`; }
-          catch (e) { sl.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (e.message || e); sl.classList.add('is-error'); }
-        }
       }
     }
 
@@ -1818,6 +1807,8 @@
    * memory/api-contracts.md — mọi thứ ở đây chỉ TIẾP TỤC 1 registration đã
    * tồn tại sẵn, chưa tự tạo mới từ đầu được).
    */
+
+
   function mountIvoiceCard(opts) {
     opts = opts || {};
     // pageKind: 'ivoice' (phone/1800/1900/cskh) hoặc 'sm' (OnCallCX... — nhóm Tổng đài).
@@ -1839,9 +1830,9 @@
         hint ? UI.h('span', { class: 'hint' }, hint) : null),
       input);
     // Collapsible section — ẩn mặc định, click header để mở (giống IDC/SM)
-    const foldable = (title, ...kids) => {
-      const body = UI.h('div', { style: 'display:none; padding-top: 8px;' }, ...kids);
-      const arrow = UI.h('span', {}, '▸');
+    const foldable = (title, content, openByDefault = false) => {
+      const body = UI.h('div', { style: `display:${openByDefault ? '' : 'none'}; padding-top: 8px;` }, content);
+      const arrow = UI.h('span', {}, openByDefault ? '▾' : '▸');
       const head = UI.h('div', {
         style: 'cursor:pointer;user-select:none;display:flex;align-items:center;gap:8px;padding:8px 0 4px;font-size:11px;color:var(--ink-400,#888);letter-spacing:.05em;font-weight:600;text-transform:uppercase;border-top:1px solid var(--ink-700);margin-top:8px;',
       }, arrow, title);
@@ -3737,6 +3728,7 @@
         const unitOf = (code) => s3CodesBody.querySelector(`select[data-unit-for="${code}"]`)?.value || s3.subUnit.value;
         const manualCode = s3.code.value.trim();
         const codes = [...new Set(checked.length ? checked : (manualCode ? [manualCode] : []))]; // mỗi mã 1 lần, chạy LẦN LƯỢT
+        const targets = codes.map((c) => ({ label: c, key: c }));
         const approver = s3.approver.value.trim();
         if (!codes.length || !approver) {
           s3Status.appendChild(UI.h('div', { class: 'autoflow-line is-error' },
@@ -4906,13 +4898,17 @@
     // response Tạo trả về Mã YC (chưa quan sát được response thành công
     // thật của InsertRegistration để biết field đó tên gì).
     const autoApproveCheckbox = UI.h('input', { type: 'checkbox', checked: true });
-    // bmsAdminInput: account đăng nhập BMS legacy để thực thi CheckServiceIntegrate + InsertRegistration
     const bmsAdminInput = UI.h('input', { class: 'app-input', type: 'text', value: 'truongnv64', style: 'max-width: 180px; display: inline-block;' });
-    // bgdApproverInput: override account BGĐ duyệt — để trống sẽ dùng bgdUsername từ server (registration.lookup)
-    // Điền account cụ thể khi bgdUsername server trả về không thể login (vd: anhdc4 không hỗ trợ OTP)
     const bgdApproverInput = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 180px; display: inline-block;', placeholder: 'để trống → lấy từ server' });
-    // cmApproverInput: account new-CM duyệt (ftms-stag/new-cm) — demstaff.am có quyền trên cả phone + 1800
-    const cmApproverInput = UI.h('input', { class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 180px; display: inline-block;' });
+    const cmApproverInput = UI.h('input', { class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 180px; display: inline-block;' });
+    const deployResultPhone = UI.h('select', { class: 'app-input', style: 'max-width:180px;display:inline-block;' },
+      UI.h('option', { value: '' }, '--- Không tự động ---'),
+      UI.h('option', { value: '1', selected: true }, 'Thành công'),
+      UI.h('option', { value: '2' }, 'Thất bại')
+    );
+    const deployUserPhone = UI.h('input', {
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width: 180px; display: inline-block;',
+    });
 
     const status = UI.h('div', { class: 'autoflow-status' });
     const addLine = () => {
@@ -4988,50 +4984,45 @@
         return;
       }
 
-      // Lấy thêm old-CM token (gwcm) để sync BMS v2 sau khi new-CM xong
-      const oldCmLoginLine = addLine();
-      oldCmLoginLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
-      let oldCmToken;
-      try {
-        const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
-        oldCmToken = token;
-        oldCmLoginLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail}, còn hạn)` : `✓ old-CM token OK (${cmEmail})`;
-      } catch (err) {
-        oldCmLoginLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
-        oldCmLoginLine.classList.add('is-error');
-        oldCmToken = null;
-      }
-
+      const deployResultPhoneVal = deployResultPhone.value;
+      const deployUserPhoneEmail = toLoginEmail(deployUserPhone.value.trim());
       for (const regCode of regCodes) {
-        // Bước A: new-CM thực hiện YCHD
         const line = addLine();
         line.textContent = `⏳ new-CM thực hiện YCHD ${regCode} (${cmEmail})…`;
-        let newCmDone = false;
+        let contractNo = '';
         try {
           const resp = await api.generate('voice1800.cm-execute', { cmToken, regCode });
           const d = resp.result.data;
+          contractNo = d.contractNo || '';
           line.textContent = d.skipped
-            ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
-            : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'}`;
-          newCmDone = true;
+            ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${contractNo || '?'})`
+            : `✓ ${regCode} new-CM xong — HĐ ${contractNo || '?'}`;
         } catch (err) {
           line.textContent = `✗ new-CM lỗi cho ${regCode}: ` + (err.message || err);
           line.classList.add('is-error');
+          continue;
         }
 
-        // Bước B: old-CM UpdateStatus → sync BMS v2 "Chờ DEM duyệt" → "Hoàn thành"
-        if (newCmDone && oldCmToken) {
-          const syncLine = addLine();
-          syncLine.textContent = `⏳ Sync BMS v2 (old-CM) cho ${regCode}…`;
+        if (deployResultPhoneVal && contractNo) {
+          const deployLine = addLine();
+          deployLine.textContent = `⏳ Tìm phiếu triển khai cho HĐ ${contractNo}…`;
           try {
-            const resp = await api.generate('registration.approve-cm', { cmToken: oldCmToken, regCode });
-            const d = resp.result.data;
-            syncLine.textContent = d.skipped
-              ? `✓ BMS v2 đã sync từ trước (HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'})`
-              : `✓ BMS v2 sync xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
+            const { token: smTok } = await getCachedOrFreshSmToken(deployUserPhoneEmail);
+            const found = await findDeployForContract(smTok, contractNo, deployLine);
+            if (!found) { deployLine.textContent = `⚠ Chưa thấy phiếu triển khai cho HĐ ${contractNo} sau 30s — SM có thể chưa tạo phiếu, thử lại thủ công`; continue; }
+            deployLine.textContent = `⏳ Triển khai ${found.phoneNumber} (regId=${found.regId})…`;
+            const dResp = await api.generate('ivoice.deploy.complete', {
+              smToken: smTok, regId: found.regId, registrationType: found.registrationType || 1,
+              deployUser: deployUserPhone.value.trim(), deployType: parseInt(deployResultPhoneVal),
+            });
+            const dd = dResp.result.data;
+            deployLine.textContent = `✓ Triển khai ${found.phoneNumber} ${deployResultPhoneVal==='1'?'Thành công':'Thất bại'} — JobID: ${dd.jobId||'?'}`;
+            if (deployResultPhoneVal === '1') {
+              const w = addLine(); w.textContent = `⚠ Vào menu Lịch sử cấu hình kiểm tra lại job ${dd.jobId||''}`;
+              w.style.color = '#faad14';
+            }
           } catch (err) {
-            syncLine.textContent = `✗ Sync BMS v2 lỗi cho ${regCode}: ` + (err.message || err);
-            syncLine.classList.add('is-error');
+            const el = addLine(); el.textContent = `✗ Triển khai lỗi: ${err.message||err}`; el.classList.add('is-error');
           }
         }
       }
@@ -5146,14 +5137,15 @@
       })(),
       UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0; border-top: 1px solid var(--ink-700); margin-top: 6px;' },
         autoApproveCheckbox,
-        UI.h('span', { class: 'lbl' }, 'Tự động duyệt BGĐ + CM ngay sau khi Tạo thành công'),
-        UI.h('span', { class: 'hint' }, '— hành động phê duyệt thật, mặc định tắt'),
-        UI.h('span', null, 'BMS legacy (Tạo):'),
-        bmsAdminInput,
-        UI.h('span', null, '  BGĐ duyệt:'),
-        bgdApproverInput,
-        UI.h('span', null, '  CM duyệt:'),
-        cmApproverInput),
+        UI.h('span', { class: 'lbl' }, 'Tự động BGĐ duyệt + DEM/CM ghi nhận sau khi tạo (hành động thật, mặc định tắt)')),
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 0;' },
+        field('BMS LEGACY (TẠO)', bmsAdminInput),
+        field('BGĐ DUYỆT', bgdApproverInput),
+        field('DEM/CM GHI NHẬN', cmApproverInput),
+        UI.h('div'),
+        field('KẾT QUẢ TRIỂN KHAI', deployResultPhone, 'Không tự động = chỉ tạo YCHD; Thành công = full cấu hình; Thất bại = cấu hình lỗi'),
+        field('NGƯỜI THỰC HIỆN TRIỂN KHAI', deployUserPhone)
+      ),
       status);
 
     const unsupportedBody = UI.h('div', { class: 'gen-body' },
@@ -5177,8 +5169,9 @@
     // Đầu số 1800
     let phoneSection1800LabelEl = UI.h('span', { class: 'lbl' }, 'Đầu số 1800');
     let available1800Phones = [];
-    let selected1800Phone = null; // { phoneNumber, subcriberCharge }
+    let selected1800Phone = null; // { phoneNumber, subcriberCharge, bookingRequestId }
     let book1800AvailPhones = []; // phones from sm-search-phone for YCBS booking
+    let book1800ShowBn = false; // set khi load — true chỉ với Điện thoại cố định (value='phone')
     const book1800SelectedPhones = new Map(); // key=phoneNumber, value=item for sm-book-phone
     let lastBook1800RequestId = 0; // requestId từ lần book gần nhất (để re-poll)
     let lastBook1800RequestCode = '';
@@ -5230,7 +5223,8 @@
       if (!selected1800Phone && available1800Phones.length > 0) {
         const first = available1800Phones[0];
         selected1800Phone = { phoneNumber: first.phoneNumber, subcriberCharge: first.subcriberCharge || 0, bookingRequestId: first.bookingRequestId || 0 };
-        phone1800ListBody.querySelector('input[type=radio]').checked = true;
+        const firstRadio = phone1800ListBody.querySelector('input[type=radio]');
+        if (firstRadio) firstRadio.checked = true;
       }
     }
 
@@ -5283,6 +5277,8 @@
           'Chưa có số — bấm "Tải số" để lấy danh sách.'));
         return;
       }
+      // BrandName column chỉ hiển thị cho Điện thoại cố định — dùng flag set lúc load
+      const showBn = book1800ShowBn;
       const allChecked = book1800AvailPhones.every(r => book1800SelectedPhones.has(r._pn));
       const allCb = UI.h('input', { type: 'checkbox', checked: allChecked,
         onchange: (e) => {
@@ -5291,24 +5287,49 @@
             else book1800SelectedPhones.delete(r._pn);
           });
           renderBook1800PhoneList();
+          if (showBn) updateBook1800BnPanel();
         }
       });
-      book1800PhoneListBody.appendChild(UI.h('label', {
-        style: 'display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid var(--ink-700);margin-bottom:4px;cursor:pointer;'
-      }, allCb, UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả trang này (${book1800AvailPhones.length} số)`)));
+      // Header row — Voice BrandName là cột thứ 2 (giữa checkbox chọn và đầu số), giống SM portal
+      const BN_COL_STYLE = 'width:100px;flex-shrink:0;text-align:center;';
+      const headerChildren = [allCb];
+      if (showBn) headerChildren.push(
+        UI.h('span', { style: `${BN_COL_STYLE}font-size:11px;color:var(--ink-400);font-weight:600;` }, 'Voice BrandName'));
+      headerChildren.push(
+        UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả (${book1800AvailPhones.length} số)`));
+      book1800PhoneListBody.appendChild(UI.h('div', {
+        style: 'display:flex;align-items:center;gap:6px;padding:3px 0;border-bottom:1px solid var(--ink-700);margin-bottom:4px;'
+      }, ...headerChildren));
+
       book1800AvailPhones.forEach(r => {
-        const cb = UI.h('input', { type: 'checkbox', checked: book1800SelectedPhones.has(r._pn),
-          onchange: (e) => {
-            if (e.target.checked) book1800SelectedPhones.set(r._pn, r._item);
-            else book1800SelectedPhones.delete(r._pn);
-          }
+        const cb = UI.h('input', { type: 'checkbox', checked: book1800SelectedPhones.has(r._pn) });
+        cb.addEventListener('change', (e) => {
+          if (e.target.checked) book1800SelectedPhones.set(r._pn, r._item);
+          else book1800SelectedPhones.delete(r._pn);
+          if (showBn) updateBook1800BnPanel();
         });
         const price = r.price ? `${Number(r.price).toLocaleString('vi-VN')}đ` : 'Miễn phí';
-        book1800PhoneListBody.appendChild(UI.h('label', {
-          style: 'display:flex;align-items:center;gap:6px;padding:2px 0;cursor:pointer;'
-        }, cb,
-          UI.h('span', { style: 'font-family:monospace;font-size:12px;min-width:110px;' }, r._pn),
-          UI.h('span', { class: 'hint', style: 'font-size:11px;' }, price)));
+        const pnEl = UI.h('span', { style: 'font-family:monospace;font-size:12px;min-width:110px;cursor:pointer;' }, r._pn);
+        pnEl.addEventListener('click', () => cb.click());
+        const typeEl = r.typeName
+          ? UI.h('span', { style: 'color:#f59e0b;font-size:11px;flex:1;' }, r.typeName) : null;
+
+        const rowChildren = [cb];
+        // Cột Voice BrandName — thứ 2, chỉ DTCD
+        if (showBn) {
+          const bnCb = UI.h('input', { type: 'checkbox', checked: r._item.isVoiceBrandName,
+            title: 'Voice BrandName (VBN) — tick để đăng ký kèm BrandName' });
+          bnCb.addEventListener('change', (e) => {
+            r._item.isVoiceBrandName = e.target.checked;
+            if (book1800SelectedPhones.has(r._pn)) book1800SelectedPhones.set(r._pn, r._item);
+            updateBook1800BnPanel();
+          });
+          rowChildren.push(UI.h('div', { style: `${BN_COL_STYLE}display:flex;justify-content:center;` }, bnCb));
+        }
+        rowChildren.push(pnEl,
+          UI.h('span', { class: 'hint', style: 'font-size:11px;min-width:68px;' }, price),
+          ...(typeEl ? [typeEl] : []));
+        book1800PhoneListBody.appendChild(UI.h('div', { style: 'display:flex;align-items:center;gap:6px;padding:2px 0;' }, ...rowChildren));
       });
     }
 
@@ -5350,6 +5371,7 @@
       book1800Status.innerHTML = '';
       book1800PaginationBar.innerHTML = '';
       const svcMeta = currentServiceMeta();
+      book1800ShowBn = svcMeta?.value === 'phone'; // set flag tại thời điểm load
       const svcType = svcMeta?.serviceType || '2';
       const svcLabel = svcMeta?.label || '1800';
       const addL = txt => { const l = UI.h('div', { class: 'autoflow-line' }, txt); book1800Status.appendChild(l); return l; };
@@ -5371,6 +5393,7 @@
           return {
             _pn: pn,
             price: r.price || 0,
+            typeName: r.typeNumberName || r.typeName || '',
             _item: {
               phoneNumbers: [pn],
               price: r.price || 0,
@@ -5398,6 +5421,34 @@
       onclick: () => { book1800Page = 1; loadBook1800Phones(); },
     }, 'Tải số');
 
+    // ── BrandName config panel (ẩn mặc định, hiện khi có số BrandName được chọn) ─
+    // Captured live 2026-12-10: item BrandName cần thêm brandNameId + callDirections[].
+    const DTCD_CALL_DIRS = [
+      { id: 1, name: 'VinaPhone' }, { id: 2, name: 'Viettel' }, { id: 3, name: 'Mobifone' },
+      { id: 4, name: 'Gmobile' }, { id: 5, name: 'Vietnamobile' },
+    ];
+    const book1800BnCallDirSelect = UI.h('select', { class: 'app-select' },
+      ...DTCD_CALL_DIRS.map(d => UI.h('option', { value: String(d.id) }, d.name)));
+    book1800BnCallDirSelect.value = '2'; // Viettel mặc định
+    const book1800BnIdInput = UI.h('input', {
+      class: 'app-input', type: 'number', value: '0',
+      placeholder: 'vd: 305 — ID BrandName trên SM portal', style: 'max-width:160px;',
+    });
+    const book1800BnPanel = UI.h('div', {
+      style: 'display:none;margin:6px 0;padding:8px 10px;border:1px solid #d97706;border-radius:6px;background:rgba(217,119,6,0.08);',
+    },
+      UI.h('div', { class: 'field-label', style: 'margin-bottom:6px;' },
+        UI.h('span', { class: 'lbl', style: 'color:#f59e0b;' }, 'Cấu hình BrandName'),
+        UI.h('span', { class: 'hint', style: 'font-size:11px;' }, 'áp dụng cho tất cả số BrandName đã chọn')),
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;' },
+        field('Hướng gọi (callDirectionId)', book1800BnCallDirSelect, '1=VinaPhone, 2=Viettel, 3=Mobifone'),
+        field('BrandName ID', book1800BnIdInput, 'ID BrandName trên SM portal — vd: 305 → "QC057NM"')));
+
+    function updateBook1800BnPanel() {
+      const anyBn = book1800ShowBn && [...book1800SelectedPhones.values()].some(i => i.isVoiceBrandName);
+      book1800BnPanel.style.display = anyBn ? 'block' : 'none';
+    }
+
     const bookBook1800Button = UI.h('button', {
       type: 'button', class: 'btn-generate',
       style: 'padding:7px 20px;font-size:13px;font-weight:700;width:auto;background:#16a34a;color:#fff;border:none;border-radius:6px;margin-top:8px;',
@@ -5417,7 +5468,18 @@
           const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt);
           book1800Status.appendChild(l); return l;
         };
-        const items = [...book1800SelectedPhones.values()];
+        // Inject BrandName fields vào items nếu isVoiceBrandName = true
+        const bnCallDirId = Number(book1800BnCallDirSelect.value);
+        const bnCallDirName = book1800BnCallDirSelect.selectedOptions[0]?.textContent || 'Viettel';
+        const bnId = Number(book1800BnIdInput.value) || 0;
+        const items = [...book1800SelectedPhones.values()].map(item => {
+          if (!item.isVoiceBrandName) return item;
+          return {
+            ...item,
+            brandNameId: bnId,
+            callDirections: [{ callDirectionId: bnCallDirId, callDirectionName: bnCallDirName }],
+          };
+        });
         const numbers = items.flatMap(i => i.phoneNumbers).join(', ');
         const step1 = addL(`⏳ [1/3] Đặt chỗ ${numbers} (${svcLabel})…`);
         try {
@@ -5479,7 +5541,8 @@
               if (sd.approved) {
                 approved = true;
                 const pns = (sd.phoneNumbers || '').split(',').map(s => s.trim()).filter(Boolean);
-                if (pns.length) bookedPhones = pns;
+                // Merge: giữ cả số từ status API và số đã chọn ban đầu (tránh mất số khi API chỉ trả 1)
+                if (pns.length) bookedPhones = [...new Set([...bookedPhones, ...pns])];
                 step2.textContent = `✓ [2/3] YCBS ${sd.requestCode || requestCode} đã duyệt`;
                 break;
               }
@@ -5503,7 +5566,7 @@
                     const sd = sr.result.data;
                     if (sd.approved) {
                       const pns = (sd.phoneNumbers || '').split(',').map(s => s.trim()).filter(Boolean);
-                      if (pns.length) bookedPhones = pns;
+                      if (pns.length) bookedPhones = [...new Set([...bookedPhones, ...pns])];
                       step2.textContent = `✓ [2/3] YCBS ${sd.requestCode || requestCode} đã duyệt`;
                       step2.classList.remove('is-error');
                       recheckBtn.remove();
@@ -5576,13 +5639,44 @@
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
     const cmApprover1800 = UI.h('input', {
-      class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 160px; display: inline-block;',
+      class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
+    });
+    const deployResult1800 = UI.h('select', { class: 'app-input', style: 'max-width:180px;display:inline-block;' },
+      UI.h('option', { value: '' }, '--- Không tự động ---'),
+      UI.h('option', { value: '1', selected: true }, 'Thành công'),
+      UI.h('option', { value: '2' }, 'Thất bại')
+    );
+    const deployUser1800 = UI.h('input', {
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width: 160px; display: inline-block;',
     });
 
     function addLine1800() {
       const p = UI.h('div', { class: 'autoflow-line' });
       status1800.appendChild(p);
       return p;
+    }
+
+    // Helper: tìm phiếu triển khai theo Số HĐ — retry vì SM tạo phiếu async sau khi CM xong.
+    // Thử tối đa maxRetry lần, mỗi lần cách nhau delayMs ms.
+    async function findDeployForContract(smTok, contractNo, statusEl, maxRetry = 6, delayMs = 5000) {
+      for (let i = 1; i <= maxRetry; i++) {
+        if (i > 1) {
+          statusEl.textContent = `⏳ Chờ SM tạo phiếu… (lần ${i}/${maxRetry})`;
+          await new Promise(r => setTimeout(r, delayMs));
+        }
+        try {
+          const resp = await api.generate('ivoice.deploy.list-backlog', {
+            smToken: smTok,
+            fromDate: new Date(Date.now() - 7 * 86400000).toISOString().substring(0, 10),
+            toDate: new Date().toISOString().substring(0, 10),
+            page: 1, pageSize: 100,
+          });
+          const found = (resp.result.data.deploys || []).find(r =>
+            (r.contractNo || '').toLowerCase() === contractNo.toLowerCase());
+          if (found) return found;
+        } catch (_) {}
+      }
+      return null;
     }
 
     async function run1800AutoApprove(opportunityId, targetRegistrationId) {
@@ -5642,50 +5736,46 @@
         return;
       }
 
-      // Bước 3: old-CM token để sync BMS v2
-      const oldCmLine = addLine1800();
-      oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
-      let oldCmToken;
-      try {
-        const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
-        oldCmToken = token;
-        oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
-      } catch (err) {
-        oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
-        oldCmLine.classList.add('is-error');
-        oldCmToken = null;
-      }
-
+      const deployResultVal = deployResult1800.value;
+      const deployUserEmail = toLoginEmail(deployUser1800.value.trim());
       for (const regCode of regCodes) {
-        // Bước A: new-CM
         const line = addLine1800();
         line.textContent = `⏳ new-CM thực hiện YCHD ${svcLabel} ${regCode}…`;
-        let newCmDone = false;
+        let contractNo = '';
         try {
           const resp = await api.generate(cmType, { cmToken, regCode });
           const d = resp.result.data;
+          contractNo = d.contractNo || '';
           line.textContent = d.skipped
-            ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
-            : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'}`;
-          newCmDone = true;
+            ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${contractNo || '?'})`
+            : `✓ ${regCode} new-CM xong — HĐ ${contractNo || '?'}`;
         } catch (err) {
           line.textContent = `✗ new-CM lỗi ${regCode}: ` + (err.message || err);
           line.classList.add('is-error');
+          continue;
         }
 
-        // Bước B: sync BMS v2 qua old-CM
-        if (newCmDone && oldCmToken) {
-          const syncLine = addLine1800();
-          syncLine.textContent = `⏳ Sync BMS v2 (old-CM) cho ${regCode}…`;
+        // ── Bước 3: Triển khai (Thành công / Thất bại) ────────────────────
+        if (deployResultVal && contractNo) {
+          const deployLine = addLine1800();
+          deployLine.textContent = `⏳ Tìm phiếu triển khai cho HĐ ${contractNo}…`;
           try {
-            const resp = await api.generate('registration.approve-cm', { cmToken: oldCmToken, regCode });
-            const d = resp.result.data;
-            syncLine.textContent = d.skipped
-              ? `✓ BMS v2 đã sync từ trước (HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'})`
-              : `✓ BMS v2 sync xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
+            const { token: smTok } = await getCachedOrFreshSmToken(deployUserEmail);
+            const found = await findDeployForContract(smTok, contractNo, deployLine);
+            if (!found) { deployLine.textContent = `⚠ Chưa thấy phiếu triển khai cho HĐ ${contractNo} sau 30s — thử lại thủ công`; continue; }
+            deployLine.textContent = `⏳ Triển khai ${found.phoneNumber} (regId=${found.regId}, kết quả=${deployResultVal==='1'?'Thành công':'Thất bại'})…`;
+            const dResp = await api.generate('ivoice.deploy.complete', {
+              smToken: smTok, regId: found.regId, registrationType: found.registrationType || 1,
+              deployUser: deployUser1800.value.trim(), deployType: parseInt(deployResultVal),
+            });
+            const dd = dResp.result.data;
+            deployLine.textContent = `✓ Triển khai ${found.phoneNumber} ${deployResultVal==='1'?'Thành công':'Thất bại'} — JobID: ${dd.jobId||'?'}`;
+            if (deployResultVal === '1') {
+              const w = addLine1800(); w.textContent = `⚠ Vào menu Lịch sử cấu hình kiểm tra lại job ${dd.jobId||''}`;
+              w.style.color = '#faad14';
+            }
           } catch (err) {
-            syncLine.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (err.message || err);
-            syncLine.classList.add('is-error');
+            const el = addLine1800(); el.textContent = `✗ Triển khai lỗi: ${err.message||err}`; el.classList.add('is-error');
           }
         }
       }
@@ -5753,33 +5843,26 @@
             return m ? `${m[3]}-${m[1]}-${m[2]}` : d;
           })();
           const resp = await api.generate('voice1800.insert-registration', {
-            bmsToken, smToken,
-            serviceType: parseInt(svcType, 10),
+            bmsToken, smToken, serviceType: parseInt(svcType, 10),
             opportunityId, registrationId, taxId, serviceId,
             saleName: saleInput.value.trim(),
             locationId: locationSelect.value,
             locationName: locationSelect.selectedOptions[0].textContent,
             wardId: parseInt(wardSelect.value, 10),
             wardName: wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '',
-            districtId,
-            locationNumber: locationNumberInput.value.trim(),
-            deployDate: deployDateVal,
-            contactName: contactNameInput.value.trim(),
-            contactPhone: contactPhoneInput.value.trim(),
+            districtId, locationNumber: locationNumberInput.value.trim(), deployDate: deployDateVal,
+            contactName: contactNameInput.value.trim(), contactPhone: contactPhoneInput.value.trim(),
             contactEmail: contactEmailInput.value.trim(),
-            billingName: billing1800Name.value.trim(),
-            billingEmail: billing1800Email.value.trim() || saleEmail,
+            billingName: billing1800Name.value.trim(), billingEmail: billing1800Email.value.trim() || saleEmail,
             billingPhone: billing1800Phone.value.trim(),
-            techName: tech1800Name.value.trim(),
-            techEmail: tech1800Email.value.trim() || saleEmail,
+            techName: tech1800Name.value.trim(), techEmail: tech1800Email.value.trim() || saleEmail,
             techPhone: tech1800Phone.value.trim(),
             feeContract: parseInt(feeContractInput.value, 10) || 0,
             monthlyFeeContract: parseInt(monthlyFeeContractInput.value, 10) || 0,
             dateContractMonth: parseInt(dateContractMonthInput.value, 10) || 1,
             limitCreditDay: parseInt(limitCreditDayInput.value, 10) || 30,
             effectiveDate: effectiveDate1800.value.trim(),
-            ipMain: ipMain1800Input.value.trim(),
-            portMain: portMain1800.value.trim(),
+            ipMain: ipMain1800Input.value.trim(), portMain: portMain1800.value.trim(),
             voiceDirectionOpen: voiceDir1800.value.trim(),
             maxCall: parseInt(maxCall1800.value, 10) || 4,
             maxValue: parseInt(maxValue1800.value, 10) || 2000000,
@@ -5805,30 +5888,38 @@
     }, 'Tạo YCHD 1800'); // label updated by renderBodyForType via submit1800Button.textContent
 
     const form1800Body = UI.h('div', { class: 'gen-body' },
-      UI.h('div', { class: 'field-grid-3' },
-        field('Service ID', serviceId1800Input, 'GET /registration/{id} → .data.serviceId'),
-        v1800ContractSlot,
-        field('Ngày hiệu lực HĐ (YYYY-MM-DD)', effectiveDate1800)),
-      UI.h('div', { class: 'field-grid-3' },
-        v1800DeploySlot,
-        field('District ID (địa chỉ thanh toán)', districtId1800Input, 'ward-id của billing address — vd: 1000009799')),
+
+      // ── Đặt chỗ số (mặc định mở) ─────────────────────────────────────────
       foldable(book1800SectionLabel,
         UI.h('div', null,
-          UI.h('p', { class: 'hint', style: 'margin:0 0 8px;' },
-            'Tìm số trong kho SM → chọn → "Đặt chỗ" để tạo YCBS; sau khi duyệt tự động điền vào ô chọn đầu số bên dưới.'),
-          UI.h('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:4px;' },
+          UI.h('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:6px;' },
             book1800PrefixInput,
             loadBook1800Button),
-          UI.h('div', { style: 'max-height:320px;overflow-y:auto;border:1px solid var(--ink-700);border-radius:4px;padding:6px 10px;margin:4px 0 2px;' }, book1800PhoneListBody),
+          UI.h('div', { style: 'max-height:280px;overflow-y:auto;border:1px solid var(--ink-700);border-radius:4px;padding:6px 10px;margin:4px 0 2px;' }, book1800PhoneListBody),
           book1800PaginationBar,
+          book1800BnPanel,
           bookBook1800Button,
-          book1800Status)),
+          book1800Status), true),
+
+      // ── Chọn đầu số ──────────────────────────────────────────────────────
       UI.h('label', { class: 'd-block' },
         UI.h('div', { class: 'field-label' },
           phoneSection1800LabelEl,
           phone1800Status),
         UI.h('div', { style: 'margin-top: 6px;' }, loadPhone1800Button),
         UI.h('div', { style: 'margin-top: 8px;' }, phone1800ListBody)),
+
+      // ── Thông tin hợp đồng (ẩn mặc định) ────────────────────────────────
+      foldable('Thông tin hợp đồng & triển khai',
+        UI.h('div', null,
+          UI.h('div', { class: 'field-grid-3' },
+            field('Service ID', serviceId1800Input, 'GET /registration/{id} → .data.serviceId'),
+            v1800ContractSlot,
+            field('Ngày hiệu lực HĐ (YYYY-MM-DD)', effectiveDate1800)),
+          UI.h('div', { class: 'field-grid-3' },
+            v1800DeploySlot,
+            field('District ID (địa chỉ thanh toán)', districtId1800Input, 'ward-id của billing address')))),
+
       foldable('Liên hệ thu cước',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', billing1800Name),
@@ -5848,12 +5939,13 @@
           field('Hạn mức sử dụng (VNĐ)', maxValue1800))),
       UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0; border-top: 1px solid var(--ink-700); margin-top: 6px;' },
         autoApprove1800,
-        UI.h('span', { class: 'lbl' }, 'Tự động BGĐ duyệt + CM ghi nhận sau khi tạo xong'),
-        UI.h('span', { class: 'hint' }, '— hành động thật, mặc định tắt'),
-        UI.h('span', null, 'GĐ SM duyệt YCBS + BGĐ duyệt YCHD:'),
-        bgdApprover1800Input,
-        UI.h('span', null, '  CM duyệt:'),
-        cmApprover1800),
+        UI.h('span', { class: 'lbl' }, 'Tự động BGĐ duyệt + DEM/CM ghi nhận sau khi tạo (hành động thật, mặc định tắt)')),
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 0;' },
+        field('BGĐ DUYỆT', bgdApprover1800Input),
+        field('DEM/CM GHI NHẬN', cmApprover1800),
+        field('KẾT QUẢ TRIỂN KHAI', deployResult1800, 'Không tự động = chỉ tạo YCHD; Thành công = full cấu hình; Thất bại = cấu hình lỗi'),
+        field('NGƯỜI THỰC HIỆN TRIỂN KHAI', deployUser1800)
+      ),
       status1800);
     // ── end 1800 form ──────────────────────────────────────────────────────────
 
@@ -5921,8 +6013,284 @@
     const techCskhPhone = UI.h('input', { class: 'app-input', type: 'text', value: randVnPhone() });
     const techCskhEmail = UI.h('input', { class: 'app-input', type: 'email', placeholder: 'để trống → dùng email Sale' });
 
+    // ── YCBS: Đặt chỗ số CSKH từ kho NCC (search-phone-number-mobile-trunking) ─────
+    // Captured live 2026-12-10: booking payload riêng (cskhInfo + prices[]), không có địa chỉ.
+    // Khác 1800: single-select (radio) vì cần price panel per số; booking dùng cskh.sm-book-phone.
+    let bookCskhAvailPhones = [];
+    let bookCskhSelectedPhone = null; // { _pn, price, _full: rawApiObject }
+    let bookCskhPage = 1;
+    let bookCskhTotalPages = 1;
+    let bookCskhTotal = 0;
+    let bookCskhPageSize = 50;
+    const bookCskhSectionLabel = UI.h('span', null, 'Đặt chỗ số CSKH (YCBS)');
+    const bookCskhStatus = UI.h('div', { class: 'gen-log', style: 'margin-top:4px;' });
+    const bookCskhPhoneListBody = UI.h('div', {});
+    const bookCskhPaginationBar = UI.h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;' });
+    let bookCskhPrefixDebounce = null;
+    const bookCskhPrefixInput = UI.h('input', { class: 'app-input', type: 'text',
+      placeholder: 'Lọc số (vd: 0096...) — để trống = tất cả', style: 'flex:1;display:inline-block;' });
+    bookCskhPrefixInput.addEventListener('input', () => {
+      clearTimeout(bookCskhPrefixDebounce);
+      bookCskhPrefixDebounce = setTimeout(() => { bookCskhPage = 1; loadBookCskhPhones(); }, 500);
+    });
+    bookCskhPrefixInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { clearTimeout(bookCskhPrefixDebounce); bookCskhPage = 1; loadBookCskhPhones(); }
+    });
+
+    // ── Giá bán panel (ẩn khi chưa chọn số) ────────────────────────────────────
+    // Loại giá: priceTypeId — Hướng gọi: callDirectionId (captured live 2026-12-10)
+    const CSKH_PRICE_TYPES = [{ id: 2, name: 'Cố định' }, { id: 1, name: 'Trả trước' }];
+    const CSKH_CALL_DIRS   = [
+      { id: 11, name: 'Nội mạng' }, { id: 12, name: 'Ngoại mạng' }, { id: 13, name: 'Quốc tế' },
+    ];
+    const bookCskhPriceTypeSelect = UI.h('select', { class: 'app-select' },
+      ...CSKH_PRICE_TYPES.map(pt => UI.h('option', { value: String(pt.id) }, pt.name)));
+    const bookCskhCallDirSelect = UI.h('select', { class: 'app-select' },
+      ...CSKH_CALL_DIRS.map(cd => UI.h('option', { value: String(cd.id) }, cd.name)));
+    const bookCskhUnitPriceInput = UI.h('input', {
+      class: 'app-input', type: 'number', value: '300000',
+      style: 'max-width:160px;',
+    });
+    const bookCskhPriceHint = UI.h('span', { class: 'hint', style: 'font-size:11px;' }, '');
+    const bookCskhPricePanel = UI.h('div', {
+      style: 'display:none;margin-top:8px;padding:8px 10px;border:1px solid var(--ink-600);border-radius:6px;background:var(--ink-800);',
+    },
+      UI.h('div', { class: 'field-label', style: 'margin-bottom:6px;' },
+        UI.h('span', { class: 'lbl' }, 'Giá bán'),
+        bookCskhPriceHint),
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;' },
+        field('Loại giá', bookCskhPriceTypeSelect, '2=Cố định, 1=Trả trước'),
+        field('Hướng gọi', bookCskhCallDirSelect, '11=Nội mạng, 12=Ngoại mạng, 13=Quốc tế'),
+        field('Đơn giá (VNĐ)', bookCskhUnitPriceInput, 'tự động điền nếu số có dữ liệu giá')));
+
+    function updateBookCskhPriceFromSelection() {
+      if (!bookCskhSelectedPhone) return;
+      const prices = bookCskhSelectedPhone._full?.prices;
+      if (!Array.isArray(prices) || prices.length === 0) return;
+      const ptId = Number(bookCskhPriceTypeSelect.value);
+      const cdId = Number(bookCskhCallDirSelect.value);
+      const match = prices.find(p => p.priceTypeId === ptId && p.callDirectionId === cdId)
+                 || prices.find(p => p.callDirectionId === cdId)
+                 || prices[0];
+      if (match) {
+        bookCskhUnitPriceInput.value = match.unitPrice ?? 300000;
+        bookCskhPriceHint.textContent = `tự động từ dữ liệu số · từ ${match.minutesFrom ?? 0} đến ${match.minutesTo ?? '∞'} phút`;
+      }
+    }
+    [bookCskhPriceTypeSelect, bookCskhCallDirSelect].forEach(sel =>
+      sel.addEventListener('change', updateBookCskhPriceFromSelection));
+
+    function renderBookCskhPhoneList() {
+      bookCskhPhoneListBody.innerHTML = '';
+      bookCskhPricePanel.style.display = 'none';
+      if (bookCskhAvailPhones.length === 0) {
+        bookCskhPhoneListBody.appendChild(UI.h('p', { class: 'autoflow-line', style: 'color:var(--ink-300);margin:4px 0;' },
+          'Chưa có số — bấm "Tải số" để tìm số CSKH từ kho NCC.'));
+        return;
+      }
+      bookCskhAvailPhones.forEach(r => {
+        const radio = UI.h('input', { type: 'radio', name: 'bookCskhPick' });
+        if (bookCskhSelectedPhone && bookCskhSelectedPhone._pn === r._pn) radio.checked = true;
+        radio.addEventListener('change', () => {
+          bookCskhSelectedPhone = r;
+          // Populate price panel from phone's data
+          const full = r._full || {};
+          // Build initial price type options from phone prices if available
+          if (Array.isArray(full.prices) && full.prices.length > 0) {
+            const first = full.prices[0];
+            if (first.priceTypeId) bookCskhPriceTypeSelect.value = String(first.priceTypeId);
+            if (first.callDirectionId) bookCskhCallDirSelect.value = String(first.callDirectionId);
+            bookCskhUnitPriceInput.value = first.unitPrice ?? 300000;
+            bookCskhPriceHint.textContent = `tự động từ dữ liệu số · từ ${first.minutesFrom ?? 0} đến ${first.minutesTo ?? '∞'} phút`;
+          } else {
+            bookCskhPriceHint.textContent = 'nhập thủ công — số này chưa có thông tin giá';
+          }
+          bookCskhPricePanel.style.display = 'block';
+        });
+        const subText = r._full?.operatorName || (r._full?.operatorId ? `NM ${r._full.operatorId}` : '');
+        const feeText = r._full?.subscriptionFee
+          ? ` · ${Number(r._full.subscriptionFee).toLocaleString('vi-VN')}đ` : '';
+        bookCskhPhoneListBody.appendChild(UI.h('label', {
+          style: 'display:flex;align-items:center;gap:6px;padding:3px 0;cursor:pointer;',
+        }, radio,
+          UI.h('span', { class: 'mono', style: 'font-size:13px;' }, r._pn),
+          UI.h('span', { class: 'hint' }, subText + feeText)));
+      });
+      // Auto-select first if nothing selected
+      if (!bookCskhSelectedPhone && bookCskhAvailPhones.length > 0) {
+        const first = bookCskhPhoneListBody.querySelector('input[type=radio]');
+        if (first) first.click();
+      }
+    }
+
+    function renderBookCskhPagination() {
+      bookCskhPaginationBar.innerHTML = '';
+      if (bookCskhTotalPages <= 0) return;
+      const btn = (label, page, strong, disabled) => {
+        const el = UI.h('button', { style: `padding:2px 8px;font-size:12px;border-radius:3px;border:1px solid var(--ink-600);background:${strong?'#1d4ed8':'#374151'};color:#e5e7eb;cursor:${disabled?'default':'pointer'};opacity:${disabled?0.5:1};` }, label);
+        if (!disabled) el.addEventListener('click', () => { bookCskhPage = page; loadBookCskhPhones(); });
+        return el;
+      };
+      const from = (bookCskhPage - 1) * bookCskhPageSize + 1;
+      const to   = Math.min(bookCskhPage * bookCskhPageSize, bookCskhTotal);
+      bookCskhPaginationBar.appendChild(UI.h('span', { class:'hint', style:'white-space:nowrap;' },
+        `${from.toLocaleString('vi-VN')}–${to.toLocaleString('vi-VN')} / ${bookCskhTotal.toLocaleString('vi-VN')}`));
+      bookCskhPaginationBar.appendChild(btn('‹', bookCskhPage - 1, false, bookCskhPage <= 1));
+      const pages = [1];
+      if (bookCskhPage > 3) pages.push('...');
+      for (let p = Math.max(2, bookCskhPage - 1); p <= Math.min(bookCskhTotalPages - 1, bookCskhPage + 1); p++) pages.push(p);
+      if (bookCskhPage < bookCskhTotalPages - 2) pages.push('...');
+      if (bookCskhTotalPages > 1) pages.push(bookCskhTotalPages);
+      pages.forEach(p => bookCskhPaginationBar.appendChild(typeof p === 'string'
+        ? UI.h('span', { class:'hint' }, p)
+        : btn(String(p), p, p === bookCskhPage, false)));
+      bookCskhPaginationBar.appendChild(btn('›', bookCskhPage + 1, false, bookCskhPage >= bookCskhTotalPages));
+      const szSel = UI.h('select', { style:'background:#374151;color:#e5e7eb;border:1px solid #4b5563;border-radius:4px;padding:2px 6px;font-size:12px;cursor:pointer;' },
+        ...[25, 50, 100].map(s => { const o = UI.h('option', { value: String(s) }, `${s} / trang`); if (s === bookCskhPageSize) o.selected = true; return o; }));
+      szSel.addEventListener('change', () => { bookCskhPageSize = Number(szSel.value); bookCskhPage = 1; loadBookCskhPhones(); });
+      bookCskhPaginationBar.appendChild(szSel);
+    }
+
+    async function loadBookCskhPhones() {
+      const saleEmail = currentSaleEmail();
+      if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+      loadBookCskhButton.disabled = true;
+      bookCskhStatus.innerHTML = '';
+      bookCskhPaginationBar.innerHTML = '';
+      bookCskhSelectedPhone = null;
+      bookCskhPricePanel.style.display = 'none';
+      const addL = txt => { const l = UI.h('div', { class: 'autoflow-line' }, txt); bookCskhStatus.appendChild(l); return l; };
+      const line = addL(`⏳ Tải trang ${bookCskhPage}…`);
+      try {
+        const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+        const prefix = bookCskhPrefixInput.value.trim();
+        const resp = await api.generate('cskh.sm-search-phone', {
+          smToken, prefix, page: bookCskhPage, pageSize: bookCskhPageSize,
+        });
+        const d = resp.result.data;
+        const phones = d.phones || [];
+        const total = d.total || phones.length;
+        bookCskhTotal = total;
+        bookCskhTotalPages = Math.max(1, Math.ceil(total / bookCskhPageSize));
+        bookCskhAvailPhones = (Array.isArray(phones) ? phones : []).map(r => {
+          const pn = r.phoneNumber || (Array.isArray(r.phoneNumbers) ? r.phoneNumbers[0] : '') || '';
+          return { _pn: pn, price: r.price || r.subscriptionFee || 0, _full: r };
+        }).filter(r => r._pn);
+        renderBookCskhPhoneList();
+        renderBookCskhPagination();
+        const matchNote = /^\d{4,11}$/.test(prefix) ? ` (lọc "${prefix}")` : ` · tổng ${total.toLocaleString('vi-VN')}`;
+        line.textContent = `✓ ${bookCskhAvailPhones.length} số CSKH trong kho NCC${matchNote}`;
+      } catch (err) {
+        line.textContent = '✗ ' + (err.message || err);
+        line.classList.add('is-error');
+      } finally {
+        loadBookCskhButton.disabled = false;
+      }
+    }
+
+    const loadBookCskhButton = UI.h('button', {
+      type: 'button', class: 'btn-secondary',
+      style: 'padding:5px 14px;font-size:12px;width:auto;background:#1d4ed8;color:#fff;border:none;border-radius:5px;font-weight:600;flex-shrink:0;',
+      onclick: () => { bookCskhPage = 1; loadBookCskhPhones(); },
+    }, 'Tải số');
+
+    const bookBookCskhButton = UI.h('button', {
+      type: 'button', class: 'btn-generate',
+      style: 'padding:7px 20px;font-size:13px;font-weight:700;width:auto;background:#16a34a;color:#fff;border:none;border-radius:6px;margin-top:8px;',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        const taxCode = taxIdInput.value.trim();
+        if (!saleEmail)            { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        if (!taxCode)              { UI.toast('error', 'Cần Mã số thuế KH — điền Mã cơ hội để tự tra'); return; }
+        if (!bookCskhSelectedPhone){ UI.toast('error', 'Chọn 1 số CSKH trong danh sách trước'); return; }
+        bookBookCskhButton.disabled = true;
+        bookCskhStatus.innerHTML = '';
+        const addL = (txt, isErr = false) => {
+          const l = UI.h('div', { class: 'autoflow-line' + (isErr ? ' is-error' : '') }, txt);
+          bookCskhStatus.appendChild(l); return l;
+        };
+        const phone = bookCskhSelectedPhone;
+        const full = phone._full || {};
+        const step1 = addL(`⏳ [1/3] Đặt chỗ ${phone._pn} (CSKH)…`);
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const customerNameVal = smBookCustomerName || taxCode;
+          const bookResp = await api.generate('cskh.sm-book-phone', {
+            smToken,
+            phoneNumber: phone._pn,
+            taxCode,
+            customerName: customerNameVal,
+            saleEmail,
+            saleId: Number(smSaleIdInput.value) || 1000772803,
+            departmentId: Number(smDeptIdInput.value) || 6596,
+            divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
+            // cskhInfo — ưu tiên từ dữ liệu số trả về, fallback platform/partner select
+            platform: full.platform ?? Number(platformCskhSelect.value),
+            operatorId: full.operatorId ?? 0,
+            partnerId: full.partnerId ?? Number(partnerCskhSelect.value),
+            subscriptionFee: full.subscriptionFee ?? 400000,
+            methodBillingType: full.methodBillingType ?? 2,
+            brandName: full.brandName || '-',
+            // price — từ dropdowns Giá bán
+            priceTypeId: Number(bookCskhPriceTypeSelect.value),
+            callDirectionId: Number(bookCskhCallDirSelect.value),
+            callDirectionName: bookCskhCallDirSelect.selectedOptions[0]?.textContent || 'Nội mạng',
+            unitPrice: Number(bookCskhUnitPriceInput.value) || 300000,
+            minutesFrom: 0,
+            minutesTo: 999999,
+          });
+          const bd = bookResp.result.data;
+          const requestId = bd.requestId || 0;
+          const requestCode = bd.requestCode || '';
+          step1.textContent = `✓ [1/3] YCBS CSKH: id=${requestId}${requestCode ? ' (' + requestCode + ')' : ''}`;
+
+          // Tự duyệt bằng tài khoản BGĐ nếu có
+          const bgdAccountVal = bgdApproverCskhInput.value.trim();
+          const step2 = addL(`⏳ [2/3] Chờ duyệt YCBS id=${requestId}…`);
+          if (requestId > 0 && bgdAccountVal) {
+            try {
+              step2.textContent = `⏳ [2/3] Lấy SM token BGĐ (${bgdAccountVal})…`;
+              const { token: bgdSmToken } = await getCachedOrFreshSmToken(toLoginEmail(bgdAccountVal));
+              step2.textContent = `⏳ [2/3] Duyệt YCBS id=${requestId}…`;
+              await api.generate('ivoice.sm-approve-booking', { smToken: bgdSmToken, requestId, requestCode });
+              step2.textContent = `✓ [2/3] Duyệt YCBS id=${requestId} thành công`;
+            } catch (err2) {
+              step2.textContent = `⚠ [2/3] Tự duyệt lỗi (${err2.message || err2}) — duyệt tay trên SM portal`;
+            }
+          } else {
+            step2.textContent = `⚠ [2/3] Không có tài khoản BGĐ — duyệt tay YCBS id=${requestId} trên SM portal`;
+          }
+
+          // Sync Nền tảng & Đối tác về đúng giá trị đã dùng khi book
+          const effectivePlatform = full.platform ?? Number(platformCskhSelect.value);
+          const effectivePartnerId = full.partnerId ?? Number(partnerCskhSelect.value);
+          const platformLabel = effectivePlatform === 81 ? 'VOIP' : 'Brandname';
+          const partnerLabel = CSKH_PARTNERS.find(pt => pt.id === effectivePartnerId)?.name
+            || `partnerId=${effectivePartnerId}`;
+          platformCskhSelect.value = String(effectivePlatform);
+          partnerCskhSelect.value  = String(effectivePartnerId);
+
+          const l3 = addL(`✓ [3/3] Số ${phone._pn} đã book (${platformLabel} · ${partnerLabel}) — đang tải lại danh sách số CSKH…`);
+          UI.toast('success', `YCBS CSKH ✓ — ${phone._pn}`);
+          // Auto-load "Tải số CSKH" sau 2s để SM có thời gian sync
+          setTimeout(() => {
+            availableCskhPhones = []; selectedCskhPhones.clear();
+            phoneCskhListBody.innerHTML = '';
+            loadPhoneCskhButton.click();
+            l3.textContent = `✓ [3/3] Số ${phone._pn} đã book (${platformLabel} · ${partnerLabel}) — xem kết quả "Số CSKH" bên dưới`;
+          }, 2000);
+        } catch (err) {
+          step1.textContent = '✗ [1/3] ' + (err.message || err);
+          step1.classList.add('is-error');
+        } finally {
+          bookBookCskhButton.disabled = false;
+        }
+      },
+    }, 'Đặt chỗ số đã chọn');
+    // ── end YCBS CSKH ────────────────────────────────────────────────────────────
+
     let availableCskhPhones = [];
-    let selectedCskhPhone = null; // { phoneNumber, subcriberCharge }
+    const selectedCskhPhones = new Set(); // Set of phoneNumber strings
     const phoneCskhListBody = UI.h('div', { class: 'phone-list-body' },
       UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
         'Chọn Nền tảng + Đối tác rồi bấm "Tải số CSKH".'));
@@ -5936,23 +6304,24 @@
         return;
       }
       availableCskhPhones.forEach((row) => {
-        const radio = UI.h('input', { type: 'radio', name: 'phoneCskhPick' });
-        if (selectedCskhPhone && selectedCskhPhone.phoneNumber === row.phoneNumber) radio.checked = true;
-        radio.addEventListener('change', () => {
-          selectedCskhPhone = { phoneNumber: row.phoneNumber, subcriberCharge: row.subcriberCharge || 0 };
+        const cb = UI.h('input', { type: 'checkbox' });
+        cb.checked = selectedCskhPhones.has(row.phoneNumber);
+        cb.addEventListener('change', () => {
+          if (cb.checked) selectedCskhPhones.add(row.phoneNumber);
+          else selectedCskhPhones.delete(row.phoneNumber);
         });
         const priceText = row.subcriberCharge != null
           ? `${Number(row.subcriberCharge).toLocaleString('vi-VN')}đ/tháng` : '';
         phoneCskhListBody.appendChild(UI.h('label', {
           class: 'd-flex align-items-center gap-2', style: 'padding: 3px 0; cursor: pointer;',
-        }, radio,
+        }, cb,
           UI.h('span', { class: 'mono' }, row.phoneNumber || '(?)'),
           UI.h('span', { class: 'hint' }, priceText)));
       });
-      if (!selectedCskhPhone && availableCskhPhones.length > 0) {
-        selectedCskhPhone = { phoneNumber: availableCskhPhones[0].phoneNumber,
-          subcriberCharge: availableCskhPhones[0].subcriberCharge || 0 };
-        phoneCskhListBody.querySelector('input[type=radio]').checked = true;
+      // Mặc định tick tất cả nếu chưa có lựa chọn nào
+      if (selectedCskhPhones.size === 0) {
+        availableCskhPhones.forEach((row) => selectedCskhPhones.add(row.phoneNumber));
+        [...phoneCskhListBody.querySelectorAll('input[type=checkbox]')].forEach((cb) => { cb.checked = true; });
       }
     }
 
@@ -5975,7 +6344,7 @@
             partnerId: parseInt(partnerCskhSelect.value, 10),
           });
           availableCskhPhones = resp.result.data.phones || [];
-          selectedCskhPhone = null;
+          selectedCskhPhones.clear();
           renderPhoneCskhList();
           phoneCskhStatus.textContent = `✓ ${availableCskhPhones.length} số CSKH đã book`;
         } catch (err) {
@@ -5989,7 +6358,7 @@
     // Đổi nền tảng/đối tác → clear danh sách cũ, bắt tải lại
     [platformCskhSelect, partnerCskhSelect].forEach((sel) => sel.addEventListener('change', () => {
       availableCskhPhones = [];
-      selectedCskhPhone = null;
+      selectedCskhPhones.clear();
       phoneCskhListBody.innerHTML = '';
       phoneCskhListBody.appendChild(UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
         'Đã đổi Nền tảng/Đối tác — bấm "Tải số CSKH" lại.'));
@@ -6000,7 +6369,15 @@
       class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
     });
     const cmApproverCskh = UI.h('input', {
-      class: 'app-input', type: 'text', value: 'demstaff.am', style: 'max-width: 160px; display: inline-block;',
+      class: 'app-input', type: 'text', value: 'DuyVM4', style: 'max-width: 160px; display: inline-block;',
+    });
+    const deployResultCskh = UI.h('select', { class: 'app-input', style: 'max-width:180px;display:inline-block;' },
+      UI.h('option', { value: '' }, '--- Không tự động ---'),
+      UI.h('option', { value: '1', selected: true }, 'Thành công'),
+      UI.h('option', { value: '2' }, 'Thất bại')
+    );
+    const deployUserCskh = UI.h('input', {
+      class: 'app-input', type: 'text', value: 'duyvm4', style: 'max-width: 160px; display: inline-block;',
     });
     const statusCskh = UI.h('div', { class: 'gen-log' });
     function addLineCskh() {
@@ -6057,54 +6434,46 @@
         return;
       }
 
-      const oldCmLine = addLineCskh();
-      oldCmLine.textContent = `⏳ Lấy old-CM token (${cmEmail}) để sync BMS v2…`;
-      let oldCmToken;
-      try {
-        const { token, cached } = await getCachedOrFreshCmToken(cmEmail);
-        oldCmToken = token;
-        oldCmLine.textContent = cached ? `✓ Dùng lại old-CM token (${cmEmail})` : `✓ old-CM token OK (${cmEmail})`;
-      } catch (err) {
-        oldCmLine.textContent = '⚠ Lấy old-CM token lỗi (bỏ qua sync BMS v2): ' + (err.message || err);
-        oldCmLine.classList.add('is-error');
-        oldCmToken = null;
-      }
-
+      const deployResultCskhVal = deployResultCskh.value;
+      const deployUserCskhEmail = toLoginEmail(deployUserCskh.value.trim());
       for (const regCode of regCodes) {
         const line = addLineCskh();
         line.textContent = `⏳ new-CM thực hiện YCHD CSKH ${regCode}…`;
-        let newCmDone = false;
+        let contractNo = '';
         try {
           const resp = await api.generate('cskh.cm-execute', { cmToken, regCode });
           const d = resp.result.data;
+          contractNo = d.contractNo || '';
           line.textContent = d.skipped
-            ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${d.contractNo || '?'})`
-            : `✓ ${regCode} new-CM xong — HĐ ${d.contractNo || '?'}`;
-          newCmDone = true;
+            ? `✓ ${regCode} new-CM đã xong từ trước (HĐ ${contractNo || '?'})`
+            : `✓ ${regCode} new-CM xong — HĐ ${contractNo || '?'}`;
         } catch (err) {
-          // create-contract CSKH chưa finalize (chưa sinh phụ lục / chưa sync DEM).
-          // cm-execute đã DỪNG, KHÔNG đánh dấu status=4 → record KHÔNG bị khóa.
-          // KHÔNG chạy old-CM (nó sẽ UpdateStatus=4 làm khóa record ở trạng thái
-          // lệch). Hướng dẫn user duyệt DEM tay.
           line.textContent = `✗ new-CM chưa finalize ${regCode}: ` + (err.message || err);
           line.classList.add('is-error');
-          const hint = addLineCskh();
-          hint.textContent = `→ Record CHƯA bị khóa. Vào new-CM duyệt DEM tay cho ${regCode}, hoặc bấm chạy lại.`;
+          addLineCskh().textContent = `→ Record CHƯA bị khóa. Vào new-CM duyệt DEM tay cho ${regCode}, hoặc bấm chạy lại.`;
+          continue;
         }
-        // Chỉ sync BMS v2 (old-CM) khi new-CM đã finalize thành công (có phụ lục).
-        // Nếu new-CM lỗi → KHÔNG chạy old-CM (tránh UpdateStatus=4 khóa record).
-        if (newCmDone && oldCmToken) {
-          const syncLine = addLineCskh();
-          syncLine.textContent = `⏳ Sync BMS v2 (old-CM) cho ${regCode}…`;
+
+        if (deployResultCskhVal && contractNo) {
+          const deployLine = addLineCskh();
+          deployLine.textContent = `⏳ Tìm phiếu triển khai cho HĐ ${contractNo}…`;
           try {
-            const resp = await api.generate('registration.approve-cm', { cmToken: oldCmToken, regCode });
-            const d = resp.result.data;
-            syncLine.textContent = d.skipped
-              ? `✓ BMS v2 đã sync từ trước (HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'})`
-              : `✓ BMS v2 sync xong — HĐ ${d.contractNo || '?'} · PL ${d.subContractNo || '?'}`;
+            const { token: smTok } = await getCachedOrFreshSmToken(deployUserCskhEmail);
+            const found = await findDeployForContract(smTok, contractNo, deployLine);
+            if (!found) { deployLine.textContent = `⚠ Chưa thấy phiếu triển khai cho HĐ ${contractNo} sau 30s — thử lại thủ công`; continue; }
+            deployLine.textContent = `⏳ Triển khai ${found.phoneNumber} (regId=${found.regId})…`;
+            const dResp = await api.generate('ivoice.deploy.complete', {
+              smToken: smTok, regId: found.regId, registrationType: found.registrationType || 1,
+              deployUser: deployUserCskh.value.trim(), deployType: parseInt(deployResultCskhVal),
+            });
+            const dd = dResp.result.data;
+            deployLine.textContent = `✓ Triển khai ${found.phoneNumber} ${deployResultCskhVal==='1'?'Thành công':'Thất bại'} — JobID: ${dd.jobId||'?'}`;
+            if (deployResultCskhVal === '1') {
+              const w = addLineCskh(); w.textContent = `⚠ Vào menu Lịch sử cấu hình kiểm tra lại job ${dd.jobId||''}`;
+              w.style.color = '#faad14';
+            }
           } catch (err) {
-            syncLine.textContent = `✗ Sync BMS v2 lỗi ${regCode}: ` + (err.message || err);
-            syncLine.classList.add('is-error');
+            const el = addLineCskh(); el.textContent = `✗ Triển khai lỗi: ${err.message||err}`; el.classList.add('is-error');
           }
         }
       }
@@ -6139,7 +6508,8 @@
         }
         if (!districtId) { addLineCskh().textContent = '✗ Điền District ID cho địa chỉ thanh toán (vd: 1000009712)'; return; }
         if (!wardSelect.value) { addLineCskh().textContent = '✗ Chưa chọn Phường/Xã triển khai — tải danh sách rồi chọn'; return; }
-        if (!selectedCskhPhone) { addLineCskh().textContent = '✗ Chưa chọn số CSKH — bấm "Tải số CSKH" rồi chọn 1 số'; return; }
+        const pickedPhones = [...selectedCskhPhones].map((pn) => availableCskhPhones.find((r) => r.phoneNumber === pn)).filter(Boolean);
+        if (!pickedPhones.length) { addLineCskh().textContent = '✗ Chưa tick số CSKH nào — bấm "Tải số CSKH" rồi tick ít nhất 1 số'; return; }
         submitCskhButton.disabled = true;
         try {
           const bmsLine = addLineCskh();
@@ -6152,54 +6522,55 @@
           const { token: smToken, cached: smCached } = await getCachedOrFreshSmToken(saleEmail);
           smLine.textContent = smCached ? '✓ Dùng lại SM token' : '✓ SM token OK';
 
-          const insertLine = addLineCskh();
-          insertLine.textContent = `⏳ Tạo YCHD CSKH cho ${opportunityId} (registrationId=${registrationId})…`;
           const deployDateVal = (() => {
             const d = deployDateInput.value.trim();
             const m = d.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
             return m ? `${m[3]}-${m[1]}-${m[2]}` : d;
           })();
-          const resp = await api.generate('cskh.insert-registration', {
-            bmsToken, smToken,
-            opportunityId, registrationId, taxId, serviceId,
+          const commonParams = {
+            bmsToken, smToken, opportunityId, registrationId, taxId, serviceId,
             saleName: saleInput.value.trim(),
-            platform: platformCskhSelect.value,
-            partnerId: parseInt(partnerCskhSelect.value, 10),
+            platform: platformCskhSelect.value, partnerId: parseInt(partnerCskhSelect.value, 10),
             packageProfile: parseInt(packageProfileCskhInput.value, 10) || 1,
             autoCall: parseInt(autoCallCskhSelect.value, 10) || 0,
-            locationId: locationSelect.value,
-            locationName: locationSelect.selectedOptions[0].textContent,
+            locationId: locationSelect.value, locationName: locationSelect.selectedOptions[0].textContent,
             wardId: parseInt(wardSelect.value, 10),
             wardName: wardSelect.selectedOptions[0] ? wardSelect.selectedOptions[0].textContent : '',
-            districtId,
-            locationNumber: locationNumberInput.value.trim(),
-            deployDate: deployDateVal,
-            contactName: contactNameInput.value.trim(),
-            contactPhone: contactPhoneInput.value.trim(),
+            districtId, locationNumber: locationNumberInput.value.trim(), deployDate: deployDateVal,
+            contactName: contactNameInput.value.trim(), contactPhone: contactPhoneInput.value.trim(),
             contactEmail: contactEmailInput.value.trim(),
-            billingName: billingCskhName.value.trim(),
-            billingEmail: billingCskhEmail.value.trim() || saleEmail,
+            billingName: billingCskhName.value.trim(), billingEmail: billingCskhEmail.value.trim() || saleEmail,
             billingPhone: billingCskhPhone.value.trim(),
-            techName: techCskhName.value.trim(),
-            techEmail: techCskhEmail.value.trim() || saleEmail,
+            techName: techCskhName.value.trim(), techEmail: techCskhEmail.value.trim() || saleEmail,
             techPhone: techCskhPhone.value.trim(),
             feeContract: parseInt(feeContractInput.value, 10) || 0,
             monthlyFeeContract: parseInt(monthlyFeeContractInput.value, 10) || 0,
             dateContractMonth: parseInt(dateContractMonthInput.value, 10) || 1,
             limitCreditDay: parseInt(limitCreditDayInput.value, 10) || 30,
             effectiveDate: effectiveDateCskh.value.trim(),
-            ipMain: ipMainCskhInput.value.trim(),
-            portMain: portMainCskhInput.value.trim(),
+            ipMain: ipMainCskhInput.value.trim(), portMain: portMainCskhInput.value.trim(),
             ipMainType: parseInt(ipMainTypeCskhSelect.value, 10) || 1,
             maxValue: parseInt(maxValueCskhInput.value, 10) || 2000000,
-            priceJson: priceJsonCskhInput.value.trim() || '[]',
-            isManyPrices: 0,
-            selectedPhoneNumber: selectedCskhPhone.phoneNumber,
-            selectedPhoneCharge: selectedCskhPhone.subcriberCharge,
-          });
-          const d = resp.result.data;
-          insertLine.textContent = `✓ YCHD CSKH tạo xong — số ${d.phoneNumber} · ${d.status}`;
-          UI.toast('success', `Tạo YCHD CSKH ✓ — ${d.phoneNumber}`);
+            priceJson: priceJsonCskhInput.value.trim() || '[]', isManyPrices: 0,
+          };
+          for (const phoneRow of pickedPhones) {
+            const insertLine = addLineCskh();
+            insertLine.textContent = `⏳ Tạo YCHD CSKH — số ${phoneRow.phoneNumber}…`;
+            try {
+              const resp = await api.generate('cskh.insert-registration', {
+                ...commonParams,
+                selectedPhoneNumber: phoneRow.phoneNumber,
+                selectedPhoneCharge: phoneRow.subcriberCharge || 0,
+              });
+              const d = resp.result.data;
+              insertLine.textContent = `✓ YCHD CSKH tạo xong — số ${d.phoneNumber} · ${d.status}`;
+              UI.toast('success', `Tạo YCHD CSKH ✓ — ${d.phoneNumber}`);
+            } catch (err) {
+              insertLine.textContent = `✗ ${phoneRow.phoneNumber}: ` + (err.message || err);
+              insertLine.classList.add('is-error');
+              UI.toast('error', `YCHD CSKH lỗi (${phoneRow.phoneNumber}): ` + (err.message || err));
+            }
+          }
           if (autoApproveCskh.checked) {
             await runCskhAutoApprove(opportunityId);
           }
@@ -6215,35 +6586,47 @@
     }, 'Tạo YCHD CSKH');
 
     const formCskhBody = UI.h('div', { class: 'gen-body' },
-      UI.h('div', { class: 'field-grid-3' },
-        field('Service ID', serviceIdCskhInput, 'GET /registration/{id} → .data.serviceId'),
-        cskhContractSlot,
-        field('Ngày hiệu lực HĐ (YYYY-MM-DD)', effectiveDateCskh)),
-      UI.h('div', { class: 'field-grid-3' },
-        cskhDeploySlot,
-        field('District ID (địa chỉ thanh toán)', districtIdCskhInput, 'ward-id của billing address — vd: 1000009712'),
-        field('Auto Call', autoCallCskhSelect)),
-      foldable('Nền tảng & Đối tác (quyết định danh sách số)',
-        UI.h('div', { class: 'field-grid-3' },
-          field('Nền tảng', platformCskhSelect, '81=VOIP, 82=Brandname'),
-          field('Đối tác triển khai', partnerCskhSelect, 'ViHAT=2 (đã xác nhận có số)'),
-          field('Gói Profile (CC/SPS)', packageProfileCskhInput, '1 = KH bình thường'))),
-      UI.h('label', { class: 'd-block' },
-        UI.h('div', { class: 'field-label' },
-          UI.h('span', { class: 'lbl' }, 'Số CSKH'),
-          phoneCskhStatus),
-        UI.h('div', { style: 'margin-top: 6px;' }, loadPhoneCskhButton),
-        UI.h('div', { style: 'margin-top: 8px;' }, phoneCskhListBody)),
+
+      // ── Đặt chỗ số CSKH từ kho NCC (mặc định mở) ────────────────────────
+      foldable(bookCskhSectionLabel,
+        UI.h('div', null,
+          UI.h('div', { style: 'display:flex;align-items:center;gap:8px;margin-bottom:6px;' },
+            bookCskhPrefixInput,
+            loadBookCskhButton),
+          UI.h('div', { style: 'max-height:280px;overflow-y:auto;border:1px solid var(--ink-700);border-radius:4px;padding:6px 10px;margin:4px 0 2px;' }, bookCskhPhoneListBody),
+          bookCskhPaginationBar,
+          bookCskhPricePanel,
+          bookBookCskhButton,
+          bookCskhStatus), true),
+
+      foldable('Thông tin hợp đồng & triển khai',
+        UI.h('div', null,
+          UI.h('div', { class: 'field-grid-3' },
+            field('Service ID', serviceIdCskhInput, 'GET /registration/{id} → .data.serviceId'),
+            cskhContractSlot,
+            field('Ngày hiệu lực HĐ (YYYY-MM-DD)', effectiveDateCskh)),
+          UI.h('div', { class: 'field-grid-3' },
+            cskhDeploySlot,
+            field('District ID (địa chỉ thanh toán)', districtIdCskhInput, 'ward-id của billing address — vd: 1000009712'),
+            field('Auto Call', autoCallCskhSelect)))),
+      foldable('Nền tảng & Đối tác — chọn số cho YCHD',
+        UI.h('div', null,
+          UI.h('div', { class: 'field-grid-3', style: 'margin-bottom:8px;' },
+            field('Nền tảng', platformCskhSelect, '81=VOIP, 82=Brandname'),
+            field('Đối tác triển khai', partnerCskhSelect, 'ViHAT=2 (đã xác nhận có số)'),
+            field('Gói Profile (CC/SPS)', packageProfileCskhInput, '1 = KH bình thường')),
+          UI.h('label', { class: 'd-block' },
+            UI.h('div', { class: 'field-label' },
+              UI.h('span', { class: 'lbl' }, 'Số CSKH'),
+              phoneCskhStatus),
+            UI.h('div', { style: 'margin-top: 6px;' }, loadPhoneCskhButton),
+            UI.h('div', { style: 'margin-top: 8px;' }, phoneCskhListBody)))),
       foldable('Cấu hình kết nối (SIP)',
         UI.h('div', { class: 'field-grid-3' },
           field('IP kết nối', ipMainCskhInput),
           field('Port SIP', portMainCskhInput),
           field('Loại đường truyền', ipMainTypeCskhSelect),
           field('Hạn mức sử dụng (VNĐ)', maxValueCskhInput))),
-      UI.h('label', { class: 'd-block' },
-        UI.h('div', { class: 'field-label' }, UI.h('span', { class: 'lbl' }, 'Giá bán theo hướng gọi (JSON)')),
-        priceJsonCskhInput,
-        UI.h('span', { class: 'hint' }, 'lấy sẵn từ cấu hình đầu số — để [] nếu không có')),
       foldable('Liên hệ thu cước',
         UI.h('div', { class: 'field-grid-3' },
           field('Tên', billingCskhName),
@@ -6256,12 +6639,13 @@
           field('Email', techCskhEmail))),
       UI.h('label', { class: 'd-flex align-items-center gap-2', style: 'padding: 10px 0; border-top: 1px solid var(--ink-700); margin-top: 6px;' },
         autoApproveCskh,
-        UI.h('span', { class: 'lbl' }, 'Tự động BGĐ duyệt + CM ghi nhận sau khi tạo xong'),
-        UI.h('span', { class: 'hint' }, '— hành động thật, mặc định tắt'),
-        UI.h('span', null, 'BGĐ duyệt:'),
-        bgdApproverCskhInput,
-        UI.h('span', null, '  CM duyệt:'),
-        cmApproverCskh),
+        UI.h('span', { class: 'lbl' }, 'Tự động BGĐ duyệt + DEM/CM ghi nhận sau khi tạo (hành động thật, mặc định tắt)')),
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:4px 0 0;' },
+        field('BGĐ DUYỆT', bgdApproverCskhInput),
+        field('DEM/CM GHI NHẬN', cmApproverCskh),
+        field('KẾT QUẢ TRIỂN KHAI', deployResultCskh, 'Không tự động = chỉ tạo YCHD; Thành công = full cấu hình; Thất bại = cấu hình lỗi'),
+        field('NGƯỜI THỰC HIỆN TRIỂN KHAI', deployUserCskh)
+      ),
       statusCskh);
     // ── end CSKH form ───────────────────────────────────────────────────────────
 

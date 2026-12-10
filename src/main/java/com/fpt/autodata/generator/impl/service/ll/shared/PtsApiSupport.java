@@ -36,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class PtsApiSupport {
 
-    public static final String BASE = "http://ptracking-stag.fpt.net/pts"; // PTS staging chạy HTTP (https: chứng chỉ tự ký + nginx 504)
+    public static final String BASE = "https://ptracking-stag.fpt.net/pts"; // 2026-12-10: staging đã có cert DigiCert *.fpt.net, HTTP bị 302 redirect → HTTPS nên phải dùng HTTPS trực tiếp
     public static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private final Duration timeout;
