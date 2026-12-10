@@ -102,19 +102,19 @@ public class CasTgtCache {
         }
     }
 
-    /** Lấy hoặc tạo mới CookieManager cho username. */
+    /** Lấy hoặc tạo mới CookieManager cho username. Email được normalize lowercase để tránh cache miss do case. */
     public CookieManager getOrCreate(String username) {
-        return store.computeIfAbsent(username,
+        return store.computeIfAbsent(username.toLowerCase(),
             k -> new CookieManager(null, CookiePolicy.ACCEPT_ALL));
     }
 
     /** Xóa TGT khi login thất bại (tránh dùng lại session lỗi). */
     public void invalidate(String username) {
-        store.remove(username);
+        store.remove(username.toLowerCase());
         saveToDisk();
     }
 
     public boolean hasCached(String username) {
-        return store.containsKey(username);
+        return store.containsKey(username.toLowerCase());
     }
 }

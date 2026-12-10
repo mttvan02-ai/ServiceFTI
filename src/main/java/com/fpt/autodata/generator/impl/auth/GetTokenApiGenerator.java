@@ -130,12 +130,28 @@ public class GetTokenApiGenerator implements Generator {
             HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
 
             if (resp.statusCode() == 302) {
-                // TGT còn hợp lệ → có ticket ngay
                 String loc = resp.headers().firstValue("location").orElse("");
                 Matcher m = TICKET_PAT.matcher(loc);
                 if (m.find()) {
+                    // TGT còn hợp lệ → có ticket ngay
                     ticket  = m.group(1);
                     usedTgt = true;
+                } else {
+                    // TGT hết hạn — CAS redirect về login không có ticket.
+                    // Invalidate TGT và GET lại trang login để lấy execution token mới.
+                    tgtCache.invalidate(username);
+                    cookies.getCookieStore().removeAll();
+                    HttpRequest freshReq = HttpRequest.newBuilder()
+                        .uri(URI.create(LOGIN_URL))
+                        .timeout(timeout)
+                        .header("User-Agent", "Mozilla/5.0")
+                        .header("Accept", "text/html,application/xhtml+xml")
+                        .GET().build();
+                    HttpResponse<String> freshResp = client.send(freshReq, HttpResponse.BodyHandlers.ofString());
+                    if (freshResp.statusCode() == 200) {
+                        Matcher em = EXECUTION_PAT.matcher(freshResp.body());
+                        if (em.find()) execution = em.group(1);
+                    }
                 }
             } else if (resp.statusCode() == 200) {
                 // Cần full login — parse execution token
@@ -183,9 +199,9 @@ public class GetTokenApiGenerator implements Generator {
                 String loc = resp.headers().firstValue("location").orElse("");
                 Matcher m = TICKET_PAT.matcher(loc);
                 if (!m.find()) {
+                    // CAS trả 302 về login (sai password hoặc account bị block) → fallback Selenium
                     tgtCache.invalidate(username);
-                    throw new GeneratorException(
-                        "Step 2: không parse được ticket từ Location: " + loc);
+                    return loginViaSeleniumAndHarvestTgt(username, password, t0);
                 }
                 ticket = m.group(1);
                 // CookieManager đã tự lưu TGT cookie từ Set-Cookie header

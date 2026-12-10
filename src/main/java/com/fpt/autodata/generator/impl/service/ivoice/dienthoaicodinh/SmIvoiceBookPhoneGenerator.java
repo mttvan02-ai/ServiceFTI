@@ -180,12 +180,15 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         bookBody.put("saleId", saleId);
         bookBody.put("departmentId", departmentId);
         bookBody.put("debt", debt);
-        // Sanitize items: giữ lại đúng các field mà SM API cần, bỏ field lạ
+        // Sanitize items: bỏ "price" với số thường; BrandName (isVoiceBrandName=true) giữ nguyên price.
+        // BrandName payload captured live 2026-12-10: cần price, brandNameId, callDirections[].
         if (itemsNode.isArray()) {
             for (JsonNode item : itemsNode) {
                 if (item instanceof com.fasterxml.jackson.databind.node.ObjectNode) {
                     com.fasterxml.jackson.databind.node.ObjectNode obj = (com.fasterxml.jackson.databind.node.ObjectNode) item;
-                    obj.remove("price"); // SM không nhận field này trong items
+                    if (!obj.path("isVoiceBrandName").asBoolean(false)) {
+                        obj.remove("price");
+                    }
                 }
             }
         }

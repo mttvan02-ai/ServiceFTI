@@ -72,10 +72,12 @@ public class GetSmSdServicesGenerator implements Generator {
             if (data.isArray()) {
                 for (JsonNode item : data) {
                     JsonNode other = item.path("other");
+                    double unitPrice = other.path("unitPrice").asDouble();
+                    if (unitPrice < 0) continue; // skip service có giá âm — Cloud Partner không chấp nhận
                     services.add(Map.of(
                         "id",         item.path("id").asInt(),
                         "name",       item.path("name").asText(),
-                        "unitPrice",  other.path("unitPrice").asDouble(),
+                        "unitPrice",  unitPrice,
                         "value",      other.path("value").asText(""),
                         "unit",       other.path("unit").asText(""),
                         "quantity",   other.path("quantity").asInt(1),

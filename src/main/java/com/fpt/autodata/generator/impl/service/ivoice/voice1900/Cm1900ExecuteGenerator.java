@@ -47,7 +47,8 @@ public class Cm1900ExecuteGenerator implements Generator {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String NEW_CM_BASE = "https://ftisapi-stag.fpt.net/api/cm";
     private static final int STATUS_HOAN_THANH = 4;
-    private static final int TIMEOUT_SECONDS = 20;
+    // 60s — create-contract new-CM có thể mất >20s, gây curl exit=28.
+    private static final int TIMEOUT_SECONDS = 60;
 
     @Override public String type()        { return "voice1900.cm-execute"; }
     @Override public String displayName() { return "CM thực hiện YCHD 1900 — new-cm v3"; }

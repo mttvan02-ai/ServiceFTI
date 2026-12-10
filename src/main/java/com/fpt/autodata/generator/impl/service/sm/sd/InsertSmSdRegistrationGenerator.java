@@ -277,7 +277,7 @@ public class InsertSmSdRegistrationGenerator implements Generator {
             long   psPrice = ps.path("unitPrice").asLong(0);
             int    psQty   = ps.path("quantity").asInt(1);
             int    psMon   = ps.path("monthUse").asInt(months);
-            if (psId == 0) continue;
+            if (psId == 0 || psPrice < 0) continue; // bỏ service giá âm — Cloud Partner không chấp nhận
             ObjectNode psdd = MAPPER.createObjectNode();
             psdd.put("id", 0); psdd.put("type", 2); psdd.put("packageServiceId", psId);
             psdd.put("serviceGroup", serviceGroup); psdd.put("serviceType", serviceType);
