@@ -5429,7 +5429,7 @@
       return p;
     }
 
-    async function run1800AutoApprove(opportunityId) {
+    async function run1800AutoApprove(opportunityId, targetRegistrationId) {
       const svcMeta = currentServiceMeta();
       const svcLabel = svcMeta?.label || '1800';
       // voice1800 và voice1900 dùng cùng BMS endpoint nhưng type khác nhau
@@ -5458,7 +5458,7 @@
       approveLine.textContent = `⏳ BGĐ duyệt YCHD ${svcLabel} (${opportunityId})…`;
       let regCodes = [];
       try {
-        const resp = await api.generate(approveType, { bearerToken: bgdToken, opportunityId });
+        const resp = await api.generate(approveType, { bearerToken: bgdToken, opportunityId, registrationId: targetRegistrationId || 0 });
         regCodes = resp.result.data.regCodes || [];
         approveLine.textContent = `✓ BGĐ duyệt xong — CMR: ${regCodes.join(', ')}`;
       } catch (err) {
@@ -5635,7 +5635,7 @@
           insertLine.textContent = `✓ YCHD ${svcLabel} tạo xong — số ${d.phoneNumber} · ${d.status}`;
           UI.toast('success', `Tạo YCHD ${svcLabel} ✓ — ${d.phoneNumber}`);
           if (autoApprove1800.checked) {
-            await run1800AutoApprove(opportunityId);
+            await run1800AutoApprove(opportunityId, registrationId);
           }
         } catch (err) {
           const l = addLine1800();

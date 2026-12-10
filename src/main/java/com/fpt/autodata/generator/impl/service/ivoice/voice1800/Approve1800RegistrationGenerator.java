@@ -77,6 +77,8 @@ public class Approve1800RegistrationGenerator implements Generator {
                         .hint("override chỉ khi đổi môi trường"),
                 ParamSpec.text("opportunityId").label("Mã cơ hội").required()
                         .placeholder("CH00085565"),
+                ParamSpec.number("registrationId").label("Registration ID cụ thể (lọc 1 dịch vụ)").defaultValue(0)
+                        .hint("0 = duyệt tất cả registrations pending trong CH; >0 = chỉ duyệt đúng ID này"),
                 ParamSpec.text("reason").label("Ý kiến phê duyệt")
                         .defaultValue("Phe duyet YCHD 1800 tu dong qua tool")
         );
@@ -87,10 +89,12 @@ public class Approve1800RegistrationGenerator implements Generator {
         String bearerToken   = Params.requireString(p, "bearerToken");
         String baseUrl       = Params.optString(p, "baseUrl", properties.getApi().getBaseUrl()).replaceAll("/$", "");
         String opportunityId = Params.requireString(p, "opportunityId");
+        int    targetRegId   = (int) Params.optInt(p, "registrationId", 0);
         String reason        = Params.optString(p, "reason", "Phe duyet YCHD 1800 tu dong qua tool");
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
+        if (targetRegId > 0) trace(log, "Lọc: chỉ duyệt registrationId=" + targetRegId);
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(TIMEOUT_SECONDS)).build();
 
@@ -107,6 +111,10 @@ public class Approve1800RegistrationGenerator implements Generator {
         for (JsonNode svc : services) {
             int registrationId = svc.path("registrationId").asInt(0);
             if (registrationId == 0) continue;
+            if (targetRegId > 0 && registrationId != targetRegId) {
+                trace(log, "Bỏ qua registrationId=" + registrationId + " (không phải target " + targetRegId + ")");
+                continue;
+            }
 
             int currentStatus = svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()
                     ? PENDING : svc.path("bgdApprovalStatus").asInt(PENDING);
