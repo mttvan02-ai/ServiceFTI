@@ -3452,7 +3452,12 @@
           l3.textContent = `✓ [3/3] Đã tạo Yêu cầu HĐ/PL trên BMS — ${d.refCode} · contractValue ${fmtVnd(d.contractValue)} · ${d.status}`;
           llS4Bar.mark('submit', 'ok');
           let ok4 = true;
-          if (stop4 === 'bgd' || stop4 === 'cm') { cur4 = 'bgd'; ok4 = await llRunAutoApprove(llOppCode, { stopAfterBgd: stop4 === 'bgd', registrationId: svc.registrationId }); }
+          if (stop4 === 'bgd' || stop4 === 'cm') {
+            cur4 = 'bgd';
+            // BMS xử lý YCHD bất đồng bộ — chờ 4s để bgdApprovalStatus chuyển sang PENDING trước khi duyệt.
+            await new Promise((r) => setTimeout(r, 4000));
+            ok4 = await llRunAutoApprove(llOppCode, { stopAfterBgd: stop4 === 'bgd', registrationId: svc.registrationId });
+          }
           else llS4Line('■ Dừng sau Gửi YC tạo HĐ/PL (theo thanh "Chạy tới") — chưa duyệt BGĐ/CM.');
           llPipe.mark('b4', ok4 ? 'ok' : 'err');
           if (ok4 && stop4 === 'cm') llPipe.mark('b5', null);

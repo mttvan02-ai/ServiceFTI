@@ -110,60 +110,84 @@ public class ApproveRegistrationGenerator implements Generator {
 
         List<Map<String, Object>> results = new ArrayList<>();
         List<String> regCodes = new ArrayList<>();
-        for (JsonNode svc : services) {
-            int registrationId = svc.path("registrationId").asInt(0);
-            if (registrationId == 0) continue; // service without a registration yet — nothing to approve
-            // Nếu truyền targetRegistrationId > 0 thì chỉ duyệt đúng registration đó,
-            // tránh race approve nhầm dịch vụ khác trong cùng opportunity.
-            if (targetRegistrationId > 0 && registrationId != targetRegistrationId) {
-                trace(log, "registrationId " + registrationId + " != target " + targetRegistrationId + " — bỏ qua");
-                continue;
+
+        // Khi onlyIds chỉ định đúng registrationId vừa tạo YCHD, BMS cập nhật bgdApprovalStatus
+        // bất đồng bộ → có thể vẫn null ngay sau khi tạo. Thử 2 lần, lần 2 chờ 3s nếu tất cả
+        // target registration đều bị skip vì null (JS đã chờ 4s trước khi gọi, đây là safety net).
+        boolean allNullSkipped = false;
+        for (int pass = 1; pass <= 2; pass++) {
+            if (pass == 2) {
+                try { Thread.sleep(3000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                opportunity = get(client, baseUrl + "/opportunities/" + opportunityId, bearerToken, log);
+                services = opportunity.path("data").path("services");
+                trace(log, "Retry pass 2: re-fetch opportunity sau 3s vì bgdApprovalStatus còn null");
             }
-            if (!onlyIds.isEmpty() && !onlyIds.contains(registrationId)) continue; // không phải HĐ đang xử lý
-            // bgdApprovalStatus null/missing = cơ hội mới chỉ CẤP registrationId cho service
-            // nhưng CHƯA tạo YCHD (hay gặp ở cơ hội nhiều dịch vụ, chỉ tạo YCHD 1 cái).
-            // KHÔNG được coi null = PENDING rồi gọi duyệt — bản ghi rỗng sẽ trả
-            // "Bản ghi đăng ký không ở trạng thái chờ phê duyệt" (HTTP 400) và làm hỏng cả luồng.
-            if (svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()) {
-                trace(log, "registrationId " + registrationId + " chưa tạo YCHD (bgdApprovalStatus null) — bỏ qua");
-                continue;
-            }
-            int currentStatus = svc.path("bgdApprovalStatus").asInt(PENDING);
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("registrationId", registrationId);
-            if (currentStatus == APPROVED && onlyPending) {
-                trace(log, "registrationId " + registrationId + " đã BGĐ duyệt từ trước — bỏ qua (onlyPending)");
-                continue;
-            }
-            if (currentStatus == APPROVED) {
-                trace(log, "registrationId " + registrationId + " already approved, skipping");
-                row.put("skipped", true);
-                row.put("status", "already approved");
-            } else if (currentStatus == PENDING) {
-                try {
-                    approveOne(client, baseUrl, bearerToken, registrationId, reason, log);
-                    row.put("skipped", false);
-                    row.put("status", "approved");
-                } catch (GeneratorException e) {
-                    // Idempotent: nếu bản ghi vừa bị duyệt ở nơi khác (race) → coi như đã duyệt, không abort.
-                    String msg = e.getMessage() != null ? e.getMessage() : "";
-                    if (msg.contains("không ở trạng thái chờ phê duyệt")) {
-                        trace(log, "registrationId " + registrationId + " không còn ở trạng thái chờ duyệt (đã duyệt?) — bỏ qua");
-                        row.put("skipped", true);
-                        row.put("status", "already approved (race)");
-                    } else {
-                        throw e;
-                    }
+            results.clear();
+            allNullSkipped = false;
+            int nullSkipCount = 0;
+            for (JsonNode svc : services) {
+                int registrationId = svc.path("registrationId").asInt(0);
+                if (registrationId == 0) continue;
+                if (targetRegistrationId > 0 && registrationId != targetRegistrationId) {
+                    trace(log, "registrationId " + registrationId + " != target " + targetRegistrationId + " — bỏ qua");
+                    continue;
                 }
-            } else {
-                trace(log, "registrationId " + registrationId + " trạng thái bgd=" + currentStatus + " — bỏ qua");
+                if (!onlyIds.isEmpty() && !onlyIds.contains(registrationId)) continue;
+                // bgdApprovalStatus null/missing = cơ hội mới chỉ CẤP registrationId cho service
+                // nhưng CHƯA tạo YCHD (hay gặp ở cơ hội nhiều dịch vụ, chỉ tạo YCHD 1 cái).
+                // KHÔNG được coi null = PENDING rồi gọi duyệt — bản ghi rỗng sẽ trả
+                // "Bản ghi đăng ký không ở trạng thái chờ phê duyệt" (HTTP 400) và làm hỏng cả luồng.
+                if (svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()) {
+                    trace(log, "registrationId " + registrationId + " bgdApprovalStatus null — bỏ qua" + (pass == 1 ? " (pass 1)" : ""));
+                    nullSkipCount++;
+                    continue;
+                }
+                int currentStatus = svc.path("bgdApprovalStatus").asInt(PENDING);
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("registrationId", registrationId);
+                if (currentStatus == APPROVED && onlyPending) {
+                    trace(log, "registrationId " + registrationId + " đã BGĐ duyệt từ trước — bỏ qua (onlyPending)");
+                    continue;
+                }
+                if (currentStatus == APPROVED) {
+                    trace(log, "registrationId " + registrationId + " already approved, skipping");
+                    row.put("skipped", true);
+                    row.put("status", "already approved");
+                } else if (currentStatus == PENDING) {
+                    try {
+                        approveOne(client, baseUrl, bearerToken, registrationId, reason, log);
+                        row.put("skipped", false);
+                        row.put("status", "approved");
+                    } catch (GeneratorException e) {
+                        // Idempotent: nếu bản ghi vừa bị duyệt ở nơi khác (race) → coi như đã duyệt, không abort.
+                        String msg = e.getMessage() != null ? e.getMessage() : "";
+                        if (msg.contains("không ở trạng thái chờ phê duyệt")) {
+                            trace(log, "registrationId " + registrationId + " không còn ở trạng thái chờ duyệt (đã duyệt?) — bỏ qua");
+                            row.put("skipped", true);
+                            row.put("status", "already approved (race)");
+                        } else {
+                            throw e;
+                        }
+                    }
+                } else {
+                    trace(log, "registrationId " + registrationId + " trạng thái bgd=" + currentStatus + " — bỏ qua");
+                    continue;
+                }
+                results.add(row);
+            }
+            // Nếu pass 1 chỉ có null-skip (chưa có row nào) và onlyIds chỉ định rõ → retry pass 2.
+            if (pass == 1 && results.isEmpty() && nullSkipCount > 0 && !onlyIds.isEmpty()) {
+                allNullSkipped = true;
                 continue;
             }
-            results.add(row);
+            break;
         }
 
         if (results.isEmpty()) {
-            throw new GeneratorException("Opportunity " + opportunityId + " has services but none carry a registrationId yet");
+            String reason2 = allNullSkipped
+                    ? "bgdApprovalStatus vẫn null sau 2 lần thử — BMS chưa xử lý xong YCHD vừa tạo"
+                    : "Opportunity " + opportunityId + " has services but none carry a registrationId yet";
+            throw new GeneratorException(reason2);
         }
 
         // Look up the CM-side refCode (regCode, e.g. "CMR2614586") for each
