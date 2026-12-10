@@ -1,4 +1,4 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.registration;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -166,6 +166,16 @@ public class LlInsertBmsRegistrationGenerator implements Generator {
             idx++;
         }
         if (deploy.isEmpty()) throw new GeneratorException("Chưa có địa chỉ triển khai nào được chọn (listDeployAddress rỗng hoặc chọn sai).");
+        // Fix 2026-12-08: địa chỉ được chọn mà BMS không có trong listDeployAddress trước đây bị BỎ ÂM THẦM
+        // (HĐ HNLC01944: chọn 5, HĐ chỉ có 2) → dừng, báo rõ thay vì tạo HĐ thiếu địa chỉ.
+        if (!pickedKeys.isEmpty()) {
+            java.util.Set<String> found = new java.util.HashSet<>();
+            for (JsonNode d : deploy) found.add(d.path("refCodeIntegrated").asText(""));
+            List<String> missing = pickedKeys.stream().filter(k -> !found.contains(k)).sorted().toList();
+            if (!missing.isEmpty())
+                throw new GeneratorException("BMS chưa có " + missing.size() + " địa chỉ được chọn trong YC HĐ/PL (listDeployAddress): "
+                    + String.join(", ", missing) + " — chưa tạo YC để tránh HĐ thiếu địa chỉ. Kiểm tra khảo sát các địa chỉ này rồi tải lại Bước 4.");
+        }
         int locationId = (int) Params.optInt(p, "locationId", 0);
         if (locationId == 0) locationId = deploy.get(0).path("location").asInt(4);
 
@@ -205,36 +215,17 @@ public class LlInsertBmsRegistrationGenerator implements Generator {
         ArrayNode billing = MAPPER.createArrayNode();
         if (billingMulti != null && !billingMulti.isEmpty()) {
             for (JsonNode c : billingMulti) {
-                ObjectNode b = MAPPER.createObjectNode();
-                b.put("contactName", c.path("contactName").asText(""));
-                b.put("contactEmail", c.path("contactEmail").asText(""));
-                b.put("contactPhone", c.path("contactPhone").asText(""));
-                b.put("location", locationId);
-                b.putNull("locationName");
-                b.put("district", firstDeploy.path("district").asLong(0));
-                b.putNull("districtName");
-                b.putNull("ward");
-                b.putNull("wardName");
-                b.put("address", c.path("address").asText(""));
-                b.put("country", "vn");
-                billing.add(b);
+                billing.add(billingContact(firstDeploy, c.path("contactName").asText(""), c.path("contactEmail").asText(""),
+                    c.path("contactPhone").asText(""), c.path("address").asText(""), c));
             }
         } else if (!billingGiven && reg.path("listBillingContact").isArray() && !reg.path("listBillingContact").isEmpty()) {
             billing.addAll((ArrayNode) reg.path("listBillingContact").deepCopy());
         } else {
-            ObjectNode b = MAPPER.createObjectNode();
-            b.put("contactName", billingName.isBlank() ? firstDeploy.path("contactName").asText("") : billingName);
-            b.put("contactEmail", billingEmail.isBlank() ? firstDeploy.path("contactEmail").asText("") : billingEmail);
-            b.put("contactPhone", billingPhone.isBlank() ? firstDeploy.path("contactPhone").asText("") : billingPhone);
-            b.put("location", locationId);
-            b.putNull("locationName");
-            b.put("district", firstDeploy.path("district").asLong(0));
-            b.putNull("districtName");
-            b.putNull("ward");
-            b.putNull("wardName");
-            b.put("address", billingAddress.isBlank() ? firstDeploy.path("address").asText("") : billingAddress);
-            b.put("country", "vn");
-            billing.add(b);
+            billing.add(billingContact(firstDeploy,
+                billingName.isBlank() ? firstDeploy.path("contactName").asText("") : billingName,
+                billingEmail.isBlank() ? firstDeploy.path("contactEmail").asText("") : billingEmail,
+                billingPhone.isBlank() ? firstDeploy.path("contactPhone").asText("") : billingPhone,
+                billingAddress.isBlank() ? firstDeploy.path("address").asText("") : billingAddress, null));
         }
         String techName = Params.optString(p, "techName", "");
         String techPhone = Params.optString(p, "techPhone", "");
@@ -345,4 +336,45 @@ public class LlInsertBmsRegistrationGenerator implements Generator {
     }
 
     private void trace(List<String> log, String line) { log.add("[" + LocalDateTime.now().format(TS) + "] " + line); }
+
+    /**
+     * Liên hệ thu cước giống form "Thêm liên hệ thu cước" của BMS (bắt 2026-12-04, YCHD 11002 làm tay):
+     * location/district = Tỉnh / Phường-Xã của ĐỊA CHỈ THU CƯỚC (không phải pháp nhân ký HĐ),
+     * fullAddress = "&lt;địa chỉ&gt;, &lt;xã&gt;, &lt;tỉnh&gt;, Việt Nam", country = "Việt Nam".
+     * Mặc định tỉnh/xã = của địa chỉ triển khai đầu tiên; ghi đè từng liên hệ bằng
+     * location / district / locationName / districtName trong billingContactsJson.
+     */
+    private static ObjectNode billingContact(JsonNode firstDeploy, String name, String email, String phone, String address, JsonNode override) {
+        JsonNode ov = override == null ? MAPPER.createObjectNode() : override;
+        int location = ov.path("location").asInt(firstDeploy.path("location").asInt(0));
+        long district = ov.path("district").asLong(firstDeploy.path("district").asLong(0));
+        // Tên xã/tỉnh: lấy từ fullAddress của địa chỉ triển khai ("<đường>, <xã>, <tỉnh>") nếu cùng tỉnh/xã.
+        String districtName = ov.path("districtName").asText("");
+        String locationName = ov.path("locationName").asText("");
+        boolean sameArea = location == firstDeploy.path("location").asInt(-1) && district == firstDeploy.path("district").asLong(-1);
+        if (sameArea && (districtName.isBlank() || locationName.isBlank())) {
+            String[] parts = firstDeploy.path("fullAddress").asText("").split(",\\s*");
+            if (parts.length >= 3) {
+                if (locationName.isBlank()) locationName = parts[parts.length - 1].trim();
+                if (districtName.isBlank()) districtName = parts[parts.length - 2].trim();
+            }
+        }
+        String country = ov.path("country").asText("Việt Nam");
+        StringBuilder full = new StringBuilder(address);
+        for (String x : new String[] { districtName, locationName, country }) if (!x.isBlank()) full.append(full.length() > 0 ? ", " : "").append(x);
+        ObjectNode b = MAPPER.createObjectNode();
+        b.put("contactName", name);
+        b.put("contactEmail", email);
+        b.put("contactPhone", phone);
+        b.put("location", location);
+        if (locationName.isBlank()) b.putNull("locationName"); else b.put("locationName", locationName);
+        b.put("district", district);
+        if (districtName.isBlank()) b.putNull("districtName"); else b.put("districtName", districtName);
+        b.putNull("ward");
+        b.putNull("wardName");
+        b.put("address", address);
+        b.put("country", country);
+        b.put("fullAddress", full.toString());
+        return b;
+    }
 }

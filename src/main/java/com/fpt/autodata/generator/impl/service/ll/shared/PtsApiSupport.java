@@ -1,5 +1,6 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.shared;
 
+import com.fpt.autodata.generator.impl.service.ll.debug.LlApiProbeGenerator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fpt.autodata.config.AutodataProperties;
 import com.fpt.autodata.generator.GeneratorException;
@@ -35,13 +36,8 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class PtsApiSupport {
 
-    /**
-     * PTS staging chạy qua HTTP thường (cổng 80) — đúng link người dùng dùng:
-     * {@code http://ptracking-stag.fpt.net/pts/RunToRice/SignInToRice?username=...}. Cổng HTTPS (443) của máy chủ này
-     * là nginx mặc định (chứng chỉ tự ký, 504), nên KHÔNG dùng https.
-     */
-    public static final String BASE = "http://ptracking-stag.fpt.net/pts";
-    static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
+    public static final String BASE = "http://ptracking-stag.fpt.net/pts"; // PTS staging chạy HTTP (https: chứng chỉ tự ký + nginx 504)
+    public static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private final Duration timeout;
     private final ConcurrentHashMap<String, String> sessions = new ConcurrentHashMap<>();

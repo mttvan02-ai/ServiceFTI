@@ -172,9 +172,8 @@ public class GetTokenApiGenerator implements Generator {
                 if (resp.statusCode() != 302) {
                     tgtCache.invalidate(username);
                     if (resp.statusCode() == 401) {
-                        // Rate-limited bởi CAS — báo lỗi rõ, KHÔNG fallback Selenium (tránh timeout 15s)
-                        throw new GeneratorException(
-                            "CAS 401 (rate-limit) — chờ ~30s rồi thử lại. Nếu tiếp tục lỗi: kiểm tra tài khoản " + username);
+                        // Rate-limited bởi CAS → fallback Selenium, harvest TGT cookie để cache
+                        return loginViaSeleniumAndHarvestTgt(username, password, t0);
                     }
                     throw new GeneratorException(
                         "Step 2 POST thất bại — server trả " + resp.statusCode()
@@ -190,6 +189,7 @@ public class GetTokenApiGenerator implements Generator {
                 }
                 ticket = m.group(1);
                 // CookieManager đã tự lưu TGT cookie từ Set-Cookie header
+                tgtCache.saveToDisk(); // persist TGT để survive restart
             } catch (GeneratorException e) {
                 throw e;
             } catch (Exception e) {
@@ -249,16 +249,43 @@ public class GetTokenApiGenerator implements Generator {
             .build();
     }
 
-    /** Fallback khi API bị rate-limit (401): dùng Selenium login để lấy token. */
-    private GenerationResult loginViaSelenium(String username, String password, long t0) {
-        String token = automation.computeWithDriver(driver -> {
+    /**
+     * Fallback khi API bị rate-limit (401): dùng Selenium login để lấy token.
+     * Sau khi login thành công, harvest TGT cookie từ Selenium browser → lưu vào
+     * CasTgtCache + disk. Lần sau restart dùng TGT từ disk, không cần Selenium nữa.
+     */
+    private GenerationResult loginViaSeleniumAndHarvestTgt(String username, String password, long t0) {
+        String[] tokenHolder = {null};
+
+        automation.computeWithDriver(driver -> {
             new LoginPage(driver).login(username, password);
+
+            // Harvest TGT cookies từ Selenium browser → inject vào CasTgtCache
+            try {
+                driver.get("https://ftms-stag.fpt.net/id/login?service=" + SERVICE_ENCODED);
+                java.net.CookieManager cm = tgtCache.getOrCreate(username);
+                for (Cookie sc : driver.manage().getCookies()) {
+                    try {
+                        java.net.HttpCookie hc = new java.net.HttpCookie(sc.getName(), sc.getValue());
+                        String domain = sc.getDomain() != null ? sc.getDomain().replaceFirst("^\\.", "") : "ftms-stag.fpt.net";
+                        hc.setDomain(domain);
+                        hc.setPath(sc.getPath() != null ? sc.getPath() : "/");
+                        hc.setSecure(sc.isSecure());
+                        hc.setMaxAge(-1);
+                        cm.getCookieStore().add(java.net.URI.create("https://" + domain), hc);
+                    } catch (Exception ignored) {}
+                }
+                tgtCache.saveToDisk();
+            } catch (Exception ignored) {}
+
+            // Lấy access token từ cookie BMS
             driver.get(BMSV2_URL);
             for (int i = 0; i < POLL_MAX; i++) {
                 for (String name : TOKEN_COOKIE_CANDIDATES) {
                     Cookie c = driver.manage().getCookieNamed(name);
                     if (c != null && c.getValue() != null && !c.getValue().isBlank()) {
-                        return c.getValue();
+                        tokenHolder[0] = c.getValue();
+                        return null;
                     }
                 }
                 try { Thread.sleep(POLL_MS); } catch (InterruptedException e) {
@@ -268,11 +295,15 @@ public class GetTokenApiGenerator implements Generator {
             throw new GeneratorException("Selenium fallback: không tìm được token cookie sau " + POLL_MAX + "s");
         });
 
+        if (tokenHolder[0] == null) {
+            throw new GeneratorException("Selenium fallback: token null sau khi driver hoàn thành");
+        }
+
         return GenerationResult.builder(type())
             .put("username", username)
-            .put("accessToken", token)
+            .put("accessToken", tokenHolder[0])
             .put("usedTgtCache", false)
-            .put("method", "selenium-fallback (api rate-limited)")
+            .put("method", "selenium-fallback + tgt-harvested")
             .put("durationMs", System.currentTimeMillis() - t0)
             .build();
     }

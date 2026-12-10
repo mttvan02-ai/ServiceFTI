@@ -160,10 +160,17 @@ public class GetBmsLegacySessionApiGenerator implements Generator {
                 .GET().build();
             HttpResponse<String> resp = tgtClient.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() == 302) {
-                Matcher m = TICKET_PAT.matcher(resp.headers().firstValue("location").orElse(""));
-                if (m.find()) ticket = m.group(1);
-            } else if (resp.statusCode() == 200 && ticket == null) {
-                // TGT hết hạn — parse execution token và POST credentials để lấy ticket mới
+                String loc = resp.headers().firstValue("location").orElse("");
+                Matcher m = TICKET_PAT.matcher(loc);
+                if (m.find()) {
+                    ticket = m.group(1);
+                } else {
+                    // 302 về login page (TGT không hợp lệ cho service này) → Selenium fallback
+                    tgtCache.invalidate(username);
+                    return loginViaSeleniumForBmsLegacy(username, password, refCode, t0);
+                }
+            } else if (resp.statusCode() == 200) {
+                // TGT hết hạn — thử POST credentials
                 Matcher execM = EXECUTION_PAT.matcher(resp.body());
                 String execution = execM.find() ? execM.group(1) : "e1s1";
                 String formBody = "username=" + java.net.URLEncoder.encode(username, java.nio.charset.StandardCharsets.UTF_8)
@@ -180,22 +187,35 @@ public class GetBmsLegacySessionApiGenerator implements Generator {
                     .build();
                 HttpResponse<String> postResp = tgtClient.send(postReq, HttpResponse.BodyHandlers.ofString());
                 if (postResp.statusCode() == 302) {
-                    Matcher m = TICKET_PAT.matcher(postResp.headers().firstValue("location").orElse(""));
-                    if (m.find()) ticket = m.group(1);
+                    String postLoc = postResp.headers().firstValue("location").orElse("");
+                    Matcher m = TICKET_PAT.matcher(postLoc);
+                    if (m.find()) {
+                        ticket = m.group(1);
+                        tgtCache.saveToDisk(); // persist TGT mới
+                    } else {
+                        // POST bị reject (CAS redirect về login thay vì trả ticket) → Selenium fallback
+                        tgtCache.invalidate(username);
+                        return loginViaSeleniumForBmsLegacy(username, password, refCode, t0);
+                    }
                 } else if (postResp.statusCode() == 401) {
-                    // Rate-limited → Selenium fallback
+                    tgtCache.invalidate(username);
+                    return loginViaSeleniumForBmsLegacy(username, password, refCode, t0);
+                } else {
+                    // Unexpected status → Selenium fallback
                     tgtCache.invalidate(username);
                     return loginViaSeleniumForBmsLegacy(username, password, refCode, t0);
                 }
             }
+        } catch (GeneratorException e) {
+            throw e;
         } catch (Exception e) {
             throw new GeneratorException("Step 2 GET/POST CAS ticket lỗi: " + e.getMessage(), e);
         }
 
         if (ticket == null) {
-            throw new GeneratorException(
-                "Không lấy được CAS ticket cho BMS legacy (TGT hết hạn và POST credentials cũng thất bại). " +
-                "Kiểm tra username/password.");
+            // Không lấy được ticket qua API → Selenium fallback
+            tgtCache.invalidate(username);
+            return loginViaSeleniumForBmsLegacy(username, password, refCode, t0);
         }
 
         // ── Step 3: SignInCas → follow redirect → CreateRegist (cùng 1 luồng) ──
@@ -260,17 +280,35 @@ public class GetBmsLegacySessionApiGenerator implements Generator {
         }
     }
 
-    // Fallback Selenium khi CAS pure HTTP bị rate-limit (401).
-    // Navigate đến CreateRegist → CAS login (OTP) → redirect về BMS legacy → extract cookies.
+    /**
+     * Fallback Selenium: login BMS legacy, harvest TGT cookies back vào CasTgtCache + disk.
+     * Lần sau TGT còn hạn → pure API dùng được ngay, không cần Selenium nữa.
+     */
     private GenerationResult loginViaSeleniumForBmsLegacy(String username, String password, String refCode, long t0) {
         String cookieHeader = automation.computeWithDriver(driver -> {
             String targetUrl = CREATE_REGIST + refCode;
-            // Login via OTP vào BMS legacy URL
             new LoginPage(driver).loginToUrl(targetUrl, username, password);
-            // Visit lần 2 để server set đủ FTIBMS + jwt_token_id (giống pure-API flow)
+            // Visit lần 2 để server set đủ FTIBMS + jwt_token_id
             driver.get(targetUrl);
             try { Thread.sleep(2000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-            // Collect tất cả cookies
+
+            // Harvest TGT cookies từ Selenium → CasTgtCache để lần sau dùng pure API
+            try {
+                java.net.CookieManager cm = tgtCache.getOrCreate(username);
+                for (org.openqa.selenium.Cookie sc : driver.manage().getCookies()) {
+                    try {
+                        java.net.HttpCookie hc = new java.net.HttpCookie(sc.getName(), sc.getValue());
+                        String domain = sc.getDomain() != null ? sc.getDomain().replaceFirst("^\\.", "") : "ftms-stag.fpt.net";
+                        hc.setDomain(domain);
+                        hc.setPath(sc.getPath() != null ? sc.getPath() : "/");
+                        hc.setSecure(sc.isSecure());
+                        hc.setMaxAge(-1);
+                        cm.getCookieStore().add(java.net.URI.create("https://" + domain), hc);
+                    } catch (Exception ignored) {}
+                }
+                tgtCache.saveToDisk();
+            } catch (Exception ignored) {}
+
             StringBuilder sb = new StringBuilder();
             for (org.openqa.selenium.Cookie c : driver.manage().getCookies()) {
                 if (sb.length() > 0) sb.append("; ");
@@ -286,7 +324,7 @@ public class GetBmsLegacySessionApiGenerator implements Generator {
             .put("username", username)
             .put("refCode", refCode)
             .put("cookieHeader", cookieHeader)
-            .put("method", "selenium-fallback (cas rate-limited)")
+            .put("method", "selenium-fallback + tgt-harvested")
             .put("durationMs", System.currentTimeMillis() - t0)
             .build();
     }

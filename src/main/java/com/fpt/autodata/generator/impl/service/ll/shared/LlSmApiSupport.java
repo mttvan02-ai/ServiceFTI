@@ -1,4 +1,4 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.shared;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,7 +22,7 @@ import java.time.Duration;
 public class LlSmApiSupport {
 
     public static final String BASE = "https://ftisapi-stag.fpt.net/sm/v2/ll/api/v1";
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    public static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final Duration timeout;
 

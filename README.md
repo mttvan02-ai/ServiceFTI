@@ -163,12 +163,30 @@ src/main/java/com/fpt/autodata/
 
 ### `impl/service/ll/` — LL (Kênh truyền)
 
-| Class | API type | Mô tả |
-|---|---|---|
-| `LlApiProbeGenerator` | `ll.api-probe` | Tự login LL (TGT → `/ll/account/signincas` → cookie) rồi GET/POST 1 path `/ll/...`, trả status + body. Công cụ dò API — chưa có payload tạo YCHD LL (xem `memory/api-contracts.md` §LL). UI: trang `/ll`. |
-| `LlInsertBmsRegistrationGenerator` | `ll.insert-bms-registration` | BMS Bước 2 — nhập cước/điều khoản HĐ rồi gửi Yêu cầu tạo HĐ/PL (POST `registration/{id}` `isUpdateTemp=false` → "Chờ BGĐ duyệt"). `dryRun=true` chỉ dựng body. Chưa live-verify POST |
-| `LlSaveChargeDetailsGenerator` | `ll.save-charge-details` | Lưu cước chi tiết theo từng địa chỉ (UI Bước 2: nhập tổng → tick dòng → Thêm chi tiết chia đều → Lưu cước) |
-| `LlCmExecuteGenerator` | `ll.cm-execute` | Bước 4 — new-CM tạo HĐ/PL theo mã CMR (ủy quyền logic `CmCskhExecuteGenerator`: create-contract → update-status=4). UI nối thêm `registration.approve-cm` sync BMS v2 |
+Chia thư mục theo bước của luồng (giống `sm/<nhóm>/` + `debug/`, `ivoice/shared/`):
+
+```
+ll/
+├── survey/        Bước 2–3: phiếu khảo sát
+├── registration/  YCHD BMS: cước + gửi tạo HĐ/PL
+├── contract/      Bước 4: new-CM tạo HĐ/PL
+├── debug/         Công cụ dò API
+└── shared/        HTTP helper (SM v2 LL API, PTS)
+```
+
+| Thư mục | Class | API type | Mô tả |
+|---|---|---|---|
+| `survey/` | `LlCreateSurveyRequestGenerator` | `ll.create-survey-request` | Bước 2 — POST `registration-addresses/bulk` (3 mảng Trong nước / Quốc tế / Trong DC, khối CSP Cloud connect) |
+| `survey/` | `LlAddSurveyAddressGenerator` | `ll.add-survey-address` | Thêm địa chỉ khảo sát vào phiếu đã có |
+| `survey/` | `LlApproveSurveyGenerator` | `ll.approve-survey` | Bước 3 — Thông tin dịch vụ → Giám sát (Thuê bao/Access/Core) → Kết quả cuối cùng; `stopAfter` = service-info / supervision / fail |
+| `registration/` | `LlInsertBmsRegistrationGenerator` | `ll.insert-bms-registration` | BMS — nhập cước/điều khoản HĐ rồi gửi Yêu cầu tạo HĐ/PL (POST `registration/{id}` `isUpdateTemp=false` → "Chờ BGĐ duyệt"). `dryRun=true` chỉ dựng body |
+| `registration/` | `LlSaveChargeDetailsGenerator` | `ll.save-charge-details` | Lưu cước chi tiết theo từng địa chỉ |
+| `contract/` | `LlCmExecuteGenerator` | `ll.cm-execute` | Bước 4 — new-CM tạo HĐ/PL theo mã CMR (ủy quyền `CmCskhExecuteGenerator`: create-contract → update-status=4) |
+| `debug/` | `LlApiGetGenerator` | `ll.api-get` | GET 1 path `sm/v2/ll/api/v1/...` bằng SM token |
+| `debug/` | `LlApiProbeGenerator` | `ll.api-probe` | Tự login LL rồi GET/POST 1 path `/ll/...` |
+| `shared/` | `LlSmApiSupport`, `PtsApiSupport` | — | HTTP helper (JSON + upload multipart) |
+
+Bước 1 (tạo Công việc khảo sát trên BMS) nằm ở `impl/opportunity/CreateSurveyWorkGenerator` (`opportunity.create-survey-work`).
 
 ### `impl/service/ivoice/` — Đấu số thoại
 

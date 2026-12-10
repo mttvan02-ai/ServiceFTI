@@ -1,5 +1,6 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.survey;
 
+import com.fpt.autodata.generator.impl.service.ll.shared.LlSmApiSupport;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fpt.autodata.generator.GenerationResult;

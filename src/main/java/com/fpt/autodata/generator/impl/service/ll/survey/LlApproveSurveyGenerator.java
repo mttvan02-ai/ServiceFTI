@@ -1,5 +1,7 @@
-package com.fpt.autodata.generator.impl.service.ll;
+package com.fpt.autodata.generator.impl.service.ll.survey;
 
+import com.fpt.autodata.generator.impl.service.ll.shared.LlSmApiSupport;
+import com.fpt.autodata.generator.impl.service.ll.shared.PtsApiSupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fpt.autodata.generator.GenerationResult;
 import com.fpt.autodata.generator.Generator;
@@ -147,6 +149,11 @@ public class LlApproveSurveyGenerator implements Generator {
             ParamSpec.text("ring").label("Ring").defaultValue("Cacti"),
             ParamSpec.text("switchOlt").label("Switch/OLT").defaultValue("1"),
             ParamSpec.text("portInfo").label("Port").defaultValue("1000"),
+            ParamSpec.text("bookPortLat").label("SD-WAN gói: vĩ độ tìm tập điểm Book port (trống = tâm HN/HCM)"),
+            ParamSpec.text("bookPortLng").label("SD-WAN gói: kinh độ tìm tập điểm Book port"),
+            ParamSpec.text("bookPortTypeCore").label("SD-WAN gói: Loại core (1 Cặp core / 2 Một core)").defaultValue("2"),
+            ParamSpec.text("bookPortIndoor").label("SD-WAN gói: Chiều dài Indoor (m)"),
+            ParamSpec.text("bookPortOutdoor").label("SD-WAN gói: Chiều dài Outdoor (m)"),
             ParamSpec.text("stopAfter").label("Dừng sau bước (service-info | supervision | fail) — trống = chạy hết, fail = chốt Không thành công"),
             ParamSpec.text("failReasonCode").label("Mã nguyên nhân Không thành công (khi Chạy tới = fail)").defaultValue("902")
         );
@@ -168,6 +175,13 @@ public class LlApproveSurveyGenerator implements Generator {
         String today = LocalDate.now().toString();
         List<Map<String, Object>> results = new ArrayList<>();
         List<Integer> work = new ArrayList<>(ids);
+        // subscriptionCode=ROTATE ("5 phương án"): các phiếu ONNET của cùng mã lần lượt nhận Hạ tầng FTI → TIN → PNC
+        // (theo thứ tự id tăng dần = thứ tự địa chỉ tạo ở Bước 2); OFFNET vẫn tự ép ISP Khác (604).
+        boolean rotate = "ROTATE".equalsIgnoreCase(opt(p, "subscriptionCode", "611"));
+        if (rotate) java.util.Collections.sort(work);
+        String[] rotateUnits = {"611", "602", "603"};
+        int onnetSeq = 0;
+        Map<Integer, String> rotAssigned = new java.util.HashMap<>();
         java.util.Set<Integer> retried = new java.util.HashSet<>();
         for (int wi = 0; wi < work.size(); wi++) {
             int id = work.get(wi);
@@ -179,34 +193,65 @@ public class LlApproveSurveyGenerator implements Generator {
                 JsonNode addr = d.path("registrationAddress");
                 r.put("surveyCode", sv.path("code").asText());
                 r.put("registrationCode", d.path("registration").path("code").asText());
+                int chT = addr.path("channelTypeCode").asInt(0);
+                String rotUnit = null;
+                if (rotate && chT == 6100) {
+                    if (!rotAssigned.containsKey(id)) rotAssigned.put(id, rotateUnits[onnetSeq++ % rotateUnits.length]);
+                    rotUnit = rotAssigned.get(id);
+                }
+                r.put("channelType", chT);
                 if (SUCCESS.equals(sv.path("finalStatusCode").asText())) {
                     r.put("status", "Đã Thành công từ trước — bỏ qua");
+                    if (missingServiceInfo(addr)) { // vd phiếu Quốc tế chạy bằng bản cũ: chốt rồi mà thiếu Cáp/Chuẩn đấu nối
+                        try {
+                            putServiceInfo(addr, p, token);
+                            r.put("status", "Đã Thành công từ trước — đã bổ sung Thông tin dịch vụ");
+                            log.add(id + ": bổ sung service-info cho phiếu đã Thành công OK");
+                        } catch (Exception e) {
+                            r.put("missing", List.of("Thông tin dịch vụ (port/cáp/chuẩn đấu nối)"));
+                            r.put("status", "⚠ Đã Thành công từ trước nhưng THIẾU Thông tin dịch vụ — bổ sung lỗi: " + e.getMessage());
+                        }
+                    }
                     results.add(r);
                     continue;
                 }
-                String subCode = opt(p, "subscriptionCode", "611");
+                String subCode = rotate ? (rotUnit != null ? rotUnit : "604") : opt(p, "subscriptionCode", "611");
+                // Phiếu OFFNET - ISP Khác (channelTypeCode 6101 qua hạ tầng FPT / 6102 không qua) trên UI chỉ có
+                // đơn vị "ISP Khác" (604). Gọi API thiếu subscriptionCode trước đây làm phiếu OFFNET bị duyệt như
+                // ONNET (Hạ tầng FTI + Access + Core) mà không lỗi — tự ép 604 cho đúng luồng UI.
+                int channelType = addr.path("channelTypeCode").asInt(0);
+                if ((channelType == 6101 || channelType == 6102) && !"604".equals(subCode)) {
+                    log.add(id + ": phiếu OFFNET ISP Khác (channelType " + channelType + ") → dùng đơn vị Thuê bao ISP Khác (604) thay cho " + subCode);
+                    subCode = "604";
+                }
+                r.put("unit", subCode); // ghi SAU khi ép 604 cho OFFNET (trước đây nhãn UI hiện nhầm "Hạ tầng FTI")
                 boolean partnerSub = "602".equals(subCode) || "603".equals(subCode); // TIN / PNC — khảo sát thuê bao do Partner Tracking System xử lý
                 // ISP Khác (604, OFFNET): xác nhận live 2026-12-03 từ phiếu thật (vd HCMDK004569-0003,
                 // id 43927) — accessCode/coreCode/accessId/coreId/accessStatusCode/coreStatusCode đều
                 // null/0, isPartnerOffnet=1. BMS KHÔNG tạo Access/Core cho loại này — chỉ Thuê bao rồi
                 // chốt thẳng Kết quả cuối cùng.
                 boolean skipAccessCore = "604".equals(subCode);
-                // 1. Thông tin dịch vụ
-                if (addr.path("portInterfaceCode").asText("").isBlank()) {
-                    Map<String, Object> si = new LinkedHashMap<>();
-                    si.put("portInterfaceCode", opt(p, "portInterfaceCode", "1711"));
-                    si.put("connectorStandardCode", opt(p, "connectorStandardCode", "6101"));
-                    si.put("cableRequestCode", opt(p, "cableRequestCode", "6001"));
-                    si.put("cableTypeRefId", Integer.parseInt(opt(p, "cableTypeRefId", "62")));
-                    if ("5902".equals(addr.path("deploymentAddressTypeCode").asText())) {
-                        si.put("cableTypeInternationalCode", intlCable(p, token));
-                    }
-                    mustOk(api.call("PUT", "surveys/" + addr.path("id").asInt() + "/service-info", token, si), "service-info");
+                // 1. Thông tin dịch vụ — fix 2026-12-08 (HNDK002223-0004/0005): địa chỉ Quốc tế/Trong DC đã có
+                // Port Interface từ Bước 2 → điều kiện cũ "chưa có port" làm bỏ qua cả Cáp/Chuẩn đấu nối/Loại cáp
+                // mà phiếu vẫn chốt Thành công. Giờ gửi khi THIẾU BẤT KỲ trường nào; port đã có thì giữ nguyên.
+                if (missingServiceInfo(addr)) {
+                    putServiceInfo(addr, p, token);
                     log.add(id + ": service-info OK");
                 }
                 String stopAfter = Params.optString(p, "stopAfter", "");
                 boolean fail = "fail".equals(stopAfter);
                 if ("service-info".equals(stopAfter)) { r.put("status", "Dừng sau Thông tin dịch vụ"); results.add(r); continue; }
+                // SD-WAN gói (11020–11023): UI KHÔNG có "Giám sát khảo sát" mà chỉ có "Book port" (bundle SM:
+                // serviceType Sdwan40/70/120/200 → nút Book port thay Giám sát). Trước đây tool gọi Thuê bao/Access/
+                // Core/final-status → phiếu "Thành công" nhưng khối BOOK PORT trống. Giờ đi đúng luồng UI.
+                int serviceTypeId = d.path("registration").path("serviceTypeId").asInt(0);
+                if (serviceTypeId >= 11020 && serviceTypeId <= 11023) {
+                    bookPort(id, addr, p, token, log);
+                    JsonNode after = api.call("GET", "surveys/" + id, token, null).json().path("data").path("survey");
+                    r.put("status", after.path("finalStatusName").asText("?") + " (đã Book port)");
+                    results.add(r);
+                    continue;
+                }
                 // 2a. Thuê bao — TIN/PNC đi qua endpoint riêng "gửi yêu cầu sang Partner Tracking
                 // System" (bắt request thật 2026-12-01: POST surveys/{id}/subscription/ptracking
                 // {subscriptionCode, surveyAppointmentDate}, gọi bằng tài khoản Kỹ thuật/duyệt —
@@ -232,26 +277,19 @@ public class LlApproveSurveyGenerator implements Generator {
                         // (statusCode để trống — "cập nhật thông tin kỹ thuật rồi bấm lưu").
                         String techToken = loginAsIspKhacTech();
                         boolean needsGroupPoint = HIRE_PARTNER_NEEDS_GROUP_POINT.contains(addr.path("hirePartnerCode").asText(""));
-                        Map<String, Object> b = new LinkedHashMap<>();
-                        b.put("subscriptionCode", subCode);
-                        b.put("technicalName", opt(p, "technicalName", "Nguyen Van Ky Thuat"));
-                        b.put("technicalPhoneNumber", opt(p, "technicalPhoneNumber", "0900000000"));
-                        b.put("groupPoint", needsGroupPoint ? opt(p, "groupPoint", "TD-AUTO-TEST") : null);
-                        b.put("ticket", null);
-                        b.put("firstPoint", null);
-                        b.put("finalPoint", null);
-                        b.put("note", null);
-                        b.put("surveyRecommendedDate", null);
-                        b.put("surveyAppointmentDate", null);
-                        b.put("surveyFinalDate", LocalDateTime.now().format(DT));
-                        b.put("surveyDate", null);
-                        b.put("statusCode", null);
-                        b.put("reasonNotOkCode", null);
-                        b.put("reasonCode", null);
-                        b.put("partnerHire", null);
-                        b.put("partners", List.of());
-                        JsonNode created = mustOk(api.call("POST", "surveys/" + id + "/subscription", techToken, b), "subscription (chuyennt5, ISP Khác)").path("data");
-                        subscriptionId = created.asLong();
+                        // Giống UI (bắt 2026-12-04, survey 44325/44327): "Cập nhật thông tin kỹ thuật" gọi
+                        // POST surveys/{id}/subscription/technical-contact — lưu Tên/SĐT kỹ thuật (+ Tập điểm).
+                        // Trước đây tool POST subscription full body → màn Giám sát KHÔNG hiện Tên/SĐT kỹ thuật.
+                        Map<String, Object> tc = new LinkedHashMap<>();
+                        tc.put("subscriptionId", null);
+                        tc.put("technicalName", opt(p, "technicalName", "Nguyen Van Ky Thuat"));
+                        tc.put("technicalPhoneNumber", opt(p, "technicalPhoneNumber", "0900000000"));
+                        tc.put("groupPoint", needsGroupPoint ? opt(p, "groupPoint", "TD-AUTO-TEST") : null);
+                        JsonNode tcData = mustOk(api.call("POST", "surveys/" + id + "/subscription/technical-contact", techToken, tc), "subscription/technical-contact (chuyennt5, ISP Khác)").path("data");
+                        subscriptionId = tcData.isNumber() ? tcData.asLong() : tcData.path("subscriptionId").asLong(tcData.path("id").asLong(0));
+                        if (subscriptionId <= 0) subscriptionId = mustOk(api.call("GET", "surveys/" + id, token, null), "GET surveys/" + id)
+                            .path("data").path("survey").path("subscriptionId").asLong(0);
+                        if (subscriptionId <= 0) throw new GeneratorException("technical-contact OK nhưng chưa có subscriptionId cho survey " + id);
                         log.add(id + ": chuyennt5 cập nhật thông tin kỹ thuật + lưu Thuê bao OK (subscriptionId=" + subscriptionId + ")");
                     } else {
                         Map<String, Object> b = new LinkedHashMap<>();
@@ -282,14 +320,17 @@ public class LlApproveSurveyGenerator implements Generator {
                     b.put("technicalPhoneNumber", opt(p, "technicalPhoneNumber", "0900000000"));
                     b.put("groupPoint", needsGroupPoint ? opt(p, "groupPoint", "TD-AUTO-TEST") : null);
                     b.put("ticket", null);
-                    b.put("firstPoint", null);
+                    // UI gửi Điểm đầu = địa chỉ khảo sát, Hình thức thuê = hirePartnerCode của địa chỉ (Bước 2),
+                    // Ngày đề nghị / Ngày hẹn khảo sát (UI bắt buộc "Ngày hẹn khảo sát *") — trước đây tool gửi null.
+                    b.put("firstPoint", addr.path("address").asText(null));
                     b.put("finalPoint", null);
                     b.put("note", null);
-                    b.put("surveyRecommendedDate", null);
-                    b.put("surveyAppointmentDate", null);
+                    b.put("surveyRecommendedDate", LocalDateTime.now().format(DT));
+                    b.put("surveyAppointmentDate", LocalDateTime.now().format(DT));
                     b.put("surveyFinalDate", LocalDateTime.now().format(DT));
                     b.put("surveyDate", null);
-                    b.put("partnerHire", null);
+                    String hire = addr.path("hirePartnerCode").asText("");
+                    b.put("partnerHire", hire.isBlank() ? null : hire);
                     // UNCONFIRMED live cho nhánh fail: trạng thái đối tác "Không thành công" (5803) —
                     // chỉ verify sống nhánh Thành công (5802) trên survey 44267, xem Javadoc lớp này.
                     List<Map<String, Object>> partnerRows = new java.util.ArrayList<>();
@@ -364,9 +405,21 @@ public class LlApproveSurveyGenerator implements Generator {
                 // đã tự chốt từ trước thì trả SURVEY_ALREADY_FINALIZED, coi là thành công luôn.
                 boolean alreadyFinalized = "SURVEY_ALREADY_FINALIZED".equals(fr.json() == null ? "" : fr.json().path("code").asText());
                 if (!alreadyFinalized) mustOk(fr, "final-status");
-                JsonNode after = api.call("GET", "surveys/" + id, token, null).json().path("data").path("survey");
+                JsonNode afterAll = api.call("GET", "surveys/" + id, token, null).json().path("data");
+                JsonNode after = afterAll.path("survey");
                 r.put("status", after.path("finalStatusName").asText("?"));
                 log.add(id + ": final-status" + (alreadyFinalized ? " (BMS đã tự chốt sẵn)" : "") + " → " + r.get("status"));
+                // Kiểm tra lại dữ liệu thật trên phiếu — thiếu thì báo ⚠ (UI không được tính là xong).
+                List<String> missing = new java.util.ArrayList<>();
+                if (missingServiceInfo(afterAll.path("registrationAddress"))) missing.add("Thông tin dịch vụ (port/cáp/chuẩn đấu nối)");
+                if (after.path("subscriptionId").asLong(0) <= 0) missing.add("Thuê bao");
+                if (!skipAccessCore && !partnerSub && after.path("accessId").asLong(0) <= 0) missing.add("Access");
+                if (!skipAccessCore && !partnerSub && after.path("coreId").asLong(0) <= 0) missing.add("Core");
+                if (!missing.isEmpty()) {
+                    r.put("missing", missing);
+                    r.put("status", "⚠ " + r.get("status") + " nhưng THIẾU: " + String.join(", ", missing));
+                    log.add(id + ": ⚠ thiếu dữ liệu: " + missing);
+                }
             } catch (Exception e) {
                 // Lỗi thoáng qua (CAS/token/đồng bộ BMS) — các bước đều idempotent (đã có thì bỏ qua) nên TỰ THỬ LẠI 1 lần
                 // thay vì bắt người dùng bấm Duyệt lần 2.
@@ -387,6 +440,53 @@ public class LlApproveSurveyGenerator implements Generator {
             .log(log)
             .durationMs(System.currentTimeMillis() - t0)
             .build();
+    }
+
+    /**
+     * Book port cho SD-WAN gói — y hệt modal "Book port" của SM v2 (bundle index.*.js, 2026-12-04):
+     * GET surveys/map-ports?lat&lng&locationId(=refLocationId)&districtId&wardId&fullAddressVN → danh sách tập điểm
+     * {deviceName, latLng, portTotal, portFree, address,...}; chọn tập điểm còn port free nhiều nhất;
+     * POST surveys/{id}/book-port {deviceName, bookportAddress, pop(=deviceName trước dấu "."), typeCore
+     * ("1" Cặp core / "2" Một core), indoorLength, outdoorLength, xCoordinates, yCoordinates}.
+     * Toạ độ: param bookPortLat/bookPortLng; không truyền thì lấy tâm thành phố theo locationId (4 HN / 8 HCM).
+     * Không có hạ tầng → báo lỗi rõ (KHÔNG lén duyệt qua Giám sát như trước).
+     */
+    private void bookPort(int id, JsonNode addr, Map<String, Object> p, String token, List<String> log) {
+        String latS = Params.optString(p, "bookPortLat", ""), lngS = Params.optString(p, "bookPortLng", "");
+        boolean hcm = addr.path("locationId").asInt(0) == 8;
+        double lat = latS.isBlank() ? (hcm ? 10.7725 : 21.0285) : Double.parseDouble(latS.trim());
+        double lng = lngS.isBlank() ? (hcm ? 106.6980 : 105.8542) : Double.parseDouble(lngS.trim());
+        // map-ports (Portnet) nhận locationId vùng (HCM 8 / HN 4) — refLocationId (vd 76) luôn trả "Không có Hạ tầng".
+        String q = "lat=" + lat + "&lng=" + lng + "&locationId=" + addr.path("locationId").asInt()
+            + "&districtId=" + addr.path("districtId").asLong() + "&wardId=" + addr.path("wardId").asLong()
+            + "&fullAddressVN=" + URLEncoder.encode(addr.path("address").asText(""), StandardCharsets.UTF_8);
+        LlSmApiSupport.Result mr = api.call("GET", "surveys/map-ports?" + q, token, null);
+        JsonNode mj = mr.json();
+        if (mj == null || !mj.path("success").asBoolean(false)) {
+            String msg = mj == null ? ("HTTP " + mr.status()) : mj.path("error").path("message").asText(mj.path("code").asText("?"));
+            throw new GeneratorException("Book port: không lấy được tập điểm quanh (" + lat + "," + lng + ") — " + msg
+                + ". Truyền bookPortLat/bookPortLng ở chỗ có hạ tầng (giống click bản đồ trên UI).");
+        }
+        JsonNode best = null;
+        for (JsonNode pt : mj.path("data")) {
+            if (pt.path("latLng").asText("").split(",").length != 2 || pt.path("portFree").asInt(0) <= 0) continue;
+            if (best == null || pt.path("portFree").asInt() > best.path("portFree").asInt()) best = pt;
+        }
+        if (best == null) throw new GeneratorException("Book port: không có tập điểm còn port free quanh (" + lat + "," + lng + ").");
+        String[] ll = best.path("latLng").asText().split(",");
+        String device = best.path("deviceName").asText("");
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("deviceName", device);
+        b.put("bookportAddress", best.path("address").asText(null));
+        b.put("pop", device.split("\\.")[0]);
+        b.put("typeCore", opt(p, "bookPortTypeCore", "2"));
+        String in = Params.optString(p, "bookPortIndoor", ""), out = Params.optString(p, "bookPortOutdoor", "");
+        b.put("indoorLength", in.isBlank() ? null : Integer.valueOf(in.trim()));
+        b.put("outdoorLength", out.isBlank() ? null : Integer.valueOf(out.trim()));
+        b.put("xCoordinates", ll[0].trim());
+        b.put("yCoordinates", ll[1].trim());
+        mustOk(api.call("POST", "surveys/" + id + "/book-port", token, b), "book-port");
+        log.add(id + ": Book port OK — tập điểm " + device + " (free " + best.path("portFree").asInt() + "/" + best.path("portTotal").asInt() + ")");
     }
 
     private List<Integer> resolveSurveyIds(String code, String token, List<String> log) {
@@ -627,6 +727,28 @@ public class LlApproveSurveyGenerator implements Generator {
         m.put("fileId", d.path("fileId").asText());
         m.put("fileName", d.path("fileName").asText("dummy.png"));
         return m;
+    }
+
+    /** PUT Thông tin dịch vụ khảo sát — Port giữ nguyên nếu địa chỉ đã có (Quốc tế/Trong DC chọn ở Bước 2). */
+    private void putServiceInfo(JsonNode addr, Map<String, Object> p, String token) {
+        Map<String, Object> si = new LinkedHashMap<>();
+        String curPort = addr.path("portInterfaceCode").asText("");
+        si.put("portInterfaceCode", curPort.isBlank() ? opt(p, "portInterfaceCode", "1711") : curPort);
+        si.put("connectorStandardCode", opt(p, "connectorStandardCode", "6101"));
+        si.put("cableRequestCode", opt(p, "cableRequestCode", "6001"));
+        si.put("cableTypeRefId", Integer.parseInt(opt(p, "cableTypeRefId", "62")));
+        if ("5902".equals(addr.path("deploymentAddressTypeCode").asText())) {
+            si.put("cableTypeInternationalCode", intlCable(p, token));
+        }
+        mustOk(api.call("PUT", "surveys/" + addr.path("id").asInt() + "/service-info", token, si), "service-info");
+    }
+
+    /** Phiếu còn thiếu trường nào ở "Thông tin dịch vụ khảo sát" (Port/Yêu cầu cáp/Chuẩn đấu nối/Loại cáp). */
+    private static boolean missingServiceInfo(JsonNode addr) {
+        return addr.path("portInterfaceCode").asText("").isBlank()
+            || addr.path("cableRequestCode").asText("").isBlank()
+            || addr.path("connectorStandardCode").asText("").isBlank()
+            || addr.path("cableTypeRefId").asInt(0) <= 0;
     }
 
     private String intlCable(Map<String, Object> p, String token) {
