@@ -2,8 +2,6 @@ package com.fpt.autodata.generator.impl.service.ivoice.dienthoaicodinh;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fpt.autodata.generator.GenerationResult;
 import com.fpt.autodata.generator.Generator;
 import com.fpt.autodata.generator.GeneratorException;
@@ -25,15 +23,9 @@ import java.util.Map;
 /**
  * Duyệt YCBS booking số từ phía GĐ/Manager qua SM v2 API (không cần Selenium).
  *
- * Captured live 2026-12-10 — màn hình "Phê duyệt đăng ký" của GĐ:
- *   1. GET  /ivoice/api/booking-request-approvals/pending?page=1&pageSize=20
- *      → tìm approvalId tương ứng với requestId (trường bookingRequestId)
- *
- *   2. POST /ivoice/api/booking-request-approvals/{approvalId}/approve   body: {}
- *      → phê duyệt; trả về success
- *
- * Fallback nếu không tìm được approvalId:
- *   POST /ivoice/api/booking-requests/submit  {"requestIds":[requestId]}  — GĐ token
+ * Captured live 2026-12-10: approvalId == bookingRequestId (cùng số).
+ *   POST /ivoice/api/booking-request-approvals/{requestId}/approve   body: {}
+ *   → verify GET /ivoice/api/booking-requests/{requestId}
  */
 @Component
 public class SmIvoiceApproveBookingGenerator implements Generator {
@@ -47,8 +39,8 @@ public class SmIvoiceApproveBookingGenerator implements Generator {
     @Override public String displayName() { return "Duyệt YCBS booking số — GĐ token (SM v2)"; }
     @Override public String category()    { return "Opportunity"; }
     @Override public String description() {
-        return "GET /booking-request-approvals/pending → POST .../{approvalId}/approve {} " +
-               "(màn hình GĐ phê duyệt). Fallback: POST /booking-requests/submit với GĐ token.";
+        return "POST /booking-request-approvals/{requestId}/approve {} — duyệt YCBS booking số, " +
+               "approvalId = requestId (captured live). Verify qua GET /booking-requests/{id}.";
     }
     @Override public String signature() {
         return "POST /sm/v2/ivoice/api/booking-request-approvals/{id}/approve";
@@ -81,149 +73,52 @@ public class SmIvoiceApproveBookingGenerator implements Generator {
         boolean approved = false;
         String phoneNumbers = "";
         String statusLabel = "";
-        String usedEndpoint = null;
 
-        // ── Bước 1: tìm approvalId từ danh sách pending ──────────────────────
-        long approvalId = findApprovalId(client, smToken, requestId, log);
-
-        // ── Bước 2: POST .../approve nếu tìm được approvalId ─────────────────
-        if (approvalId > 0) {
-            String approveUrl = SM_BASE + "/ivoice/api/booking-request-approvals/" + approvalId + "/approve";
-            trace(log, "POST " + approveUrl + " body={}");
-            try {
-                HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(approveUrl))
-                        .timeout(Duration.ofSeconds(TIMEOUT))
-                        .header("Accept", "application/json, text/plain, */*")
-                        .header("Authorization", "Bearer " + smToken)
-                        .header("Content-Type", "application/json")
-                        .header("Origin", "https://ftms-stag.fpt.net")
-                        .header("Referer", "https://ftms-stag.fpt.net/sm/v2/")
-                        .header("x-skip-toast", "true")
-                        .POST(HttpRequest.BodyPublishers.ofString("{}"))
-                        .build();
-                HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-                trace(log, "-> HTTP " + resp.statusCode() + " body: " + truncate(resp.body(), 400));
-                if (resp.statusCode() / 100 == 2) {
-                    usedEndpoint = approveUrl;
-                    trace(log, "✓ Gửi approve thành công");
-                } else {
-                    trace(log, "⚠ HTTP " + resp.statusCode() + " — thử fallback");
-                }
-            } catch (Exception e) {
-                trace(log, "⚠ Exception: " + e.getMessage() + " — thử fallback");
-            }
+        // approvalId == requestId (captured live 2026-12-10: cùng số)
+        String approveUrl = SM_BASE + "/ivoice/api/booking-request-approvals/" + requestId + "/approve";
+        trace(log, "POST " + approveUrl + " body={}");
+        boolean called = false;
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(approveUrl))
+                    .timeout(Duration.ofSeconds(TIMEOUT))
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Authorization", "Bearer " + smToken)
+                    .header("Content-Type", "application/json")
+                    .header("Origin", "https://ftms-stag.fpt.net")
+                    .header("Referer", "https://ftms-stag.fpt.net/sm/v2/")
+                    .header("x-skip-toast", "true")
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                    .build();
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            trace(log, "-> HTTP " + resp.statusCode() + " body: " + truncate(resp.body(), 400));
+            called = resp.statusCode() / 100 == 2;
+            if (called) trace(log, "✓ Gửi approve thành công");
+            else trace(log, "⚠ HTTP " + resp.statusCode());
+        } catch (Exception e) {
+            trace(log, "⚠ Exception: " + e.getMessage());
         }
 
-        // ── Fallback: POST /booking-requests/submit với GĐ token ─────────────
-        if (usedEndpoint == null) {
-            String submitUrl = SM_BASE + "/ivoice/api/booking-requests/submit";
-            trace(log, "Fallback: POST " + submitUrl + " requestId=" + requestId + " (GĐ token)");
-            try {
-                ObjectNode body = MAPPER.createObjectNode();
-                ArrayNode idsArr = body.putArray("requestIds");
-                idsArr.add(requestId);
-                String json = MAPPER.writeValueAsString(body);
-                HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(submitUrl))
-                        .timeout(Duration.ofSeconds(TIMEOUT))
-                        .header("Accept", "application/json, text/plain, */*")
-                        .header("Authorization", "Bearer " + smToken)
-                        .header("Content-Type", "application/json")
-                        .header("Origin", "https://ftms-stag.fpt.net")
-                        .header("Referer", "https://ftms-stag.fpt.net/sm/v2/")
-                        .header("x-skip-toast", "true")
-                        .POST(HttpRequest.BodyPublishers.ofString(json))
-                        .build();
-                HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-                trace(log, "-> HTTP " + resp.statusCode() + " body: " + truncate(resp.body(), 400));
-                if (resp.statusCode() / 100 == 2) {
-                    usedEndpoint = submitUrl + " (fallback)";
-                    trace(log, "✓ Fallback submit thành công");
-                }
-            } catch (Exception e) {
-                trace(log, "⚠ Fallback exception: " + e.getMessage());
-            }
-        }
-
-        // ── Bước 3: verify status ─────────────────────────────────────────────
-        if (usedEndpoint != null) {
-            CheckResult cr = checkStatus(client, smToken, requestId, requestCode, log);
-            approved = cr.approved;
-            phoneNumbers = cr.phoneNumbers;
-            statusLabel = cr.statusLabel;
-        }
+        // Verify status
+        CheckResult cr = checkStatus(client, smToken, requestId, requestCode, log);
+        approved = cr.approved;
+        phoneNumbers = cr.phoneNumbers;
+        statusLabel = cr.statusLabel;
 
         if (approved) trace(log, "✓ YCBS id=" + requestId + " đã được duyệt");
-        else if (usedEndpoint != null) trace(log, "⚠ Đã gọi approve nhưng status chưa approved — có thể cần chờ thêm vài giây");
-        else trace(log, "✗ Không tìm được approvalId và fallback submit cũng thất bại");
+        else if (called) trace(log, "⚠ Đã gọi approve nhưng status chưa approved — có thể cần chờ thêm vài giây");
+        else trace(log, "✗ Gọi approve thất bại");
 
         return GenerationResult.builder(type())
                 .put("approved", approved)
                 .put("requestId", requestId)
-                .put("approvalId", approvalId)
                 .put("requestCode", requestCode)
                 .put("statusLabel", statusLabel)
                 .put("phoneNumbers", phoneNumbers)
-                .put("usedEndpoint", usedEndpoint)
+                .put("called", called)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
                 .build();
-    }
-
-    /** Tìm approvalId từ /booking-request-approvals/pending — duyệt tối đa 3 trang */
-    private long findApprovalId(HttpClient client, String smToken, long requestId, List<String> log) {
-        for (int page = 1; page <= 3; page++) {
-            String url = SM_BASE + "/ivoice/api/booking-request-approvals/pending?page=" + page + "&pageSize=20";
-            trace(log, "GET " + url);
-            try {
-                HttpRequest req = HttpRequest.newBuilder()
-                        .uri(URI.create(url)).timeout(Duration.ofSeconds(TIMEOUT))
-                        .header("Accept", "application/json, text/plain, */*")
-                        .header("Authorization", "Bearer " + smToken)
-                        .header("Origin", "https://ftms-stag.fpt.net")
-                        .header("Referer", "https://ftms-stag.fpt.net/sm/v2/")
-                        .GET().build();
-                HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
-                trace(log, "-> HTTP " + resp.statusCode() + " body(300): " + truncate(resp.body(), 300));
-                if (resp.statusCode() / 100 != 2) break;
-
-                JsonNode root = MAPPER.readTree(resp.body());
-                JsonNode items = root.path("data").path("items");
-                if (!items.isArray() || items.isEmpty()) {
-                    // Thử data là array trực tiếp
-                    JsonNode dataArr = root.path("data");
-                    if (dataArr.isArray()) items = dataArr;
-                }
-                if (!items.isArray() || items.isEmpty()) {
-                    trace(log, "Trang " + page + " rỗng — dừng tìm");
-                    break;
-                }
-                for (JsonNode item : items) {
-                    // bookingRequestId hoặc requestId hoặc id
-                    long brId = item.path("bookingRequestId").asLong(
-                                item.path("requestId").asLong(0));
-                    long aId  = item.path("id").asLong(0);
-                    if (brId == requestId && aId > 0) {
-                        trace(log, "✓ Tìm thấy approvalId=" + aId + " cho requestId=" + requestId);
-                        return aId;
-                    }
-                    // Nếu API trả id = requestId trực tiếp
-                    if (aId == requestId) {
-                        trace(log, "✓ approvalId=requestId=" + aId);
-                        return aId;
-                    }
-                }
-                // Kiểm tra xem còn trang tiếp không
-                int total = root.path("data").path("total").asInt(0);
-                if (page * 20 >= total) break;
-            } catch (Exception e) {
-                trace(log, "⚠ findApprovalId lỗi trang " + page + ": " + e.getMessage());
-                break;
-            }
-        }
-        trace(log, "⚠ Không tìm thấy approvalId trong pending list — thử fallback");
-        return 0;
     }
 
     private record CheckResult(boolean approved, String phoneNumbers, String statusLabel) {}
