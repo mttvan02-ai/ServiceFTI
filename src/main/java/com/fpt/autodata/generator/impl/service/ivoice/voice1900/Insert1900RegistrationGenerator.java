@@ -142,7 +142,9 @@ public class Insert1900RegistrationGenerator implements Generator {
                 // Số đã chọn từ UI
                 ParamSpec.text("selectedPhoneNumber").label("Số 1900 đã chọn")
                         .hint("điền sẵn từ UI sau khi tải danh sách — để trống sẽ tự chọn số đầu tiên"),
-                ParamSpec.number("selectedPhoneCharge").label("Cước số đã chọn (VNĐ)").defaultValue(0)
+                ParamSpec.number("selectedPhoneCharge").label("Cước số đã chọn (VNĐ)").defaultValue(0),
+                ParamSpec.number("bookingRequestId").label("YCBS Booking Request ID").defaultValue(0)
+                        .hint("requestId từ YCBS booking flow — để SM link đúng số vào registration")
         );
     }
 
@@ -201,6 +203,7 @@ public class Insert1900RegistrationGenerator implements Generator {
 
         String selectedPhoneNumber = Params.optString(p, "selectedPhoneNumber", null);
         long   selectedPhoneCharge = Params.optInt(p, "selectedPhoneCharge", 0);
+        long   bookingRequestId    = Params.optInt(p, "bookingRequestId", 0);
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -264,7 +267,8 @@ public class Insert1900RegistrationGenerator implements Generator {
         phoneRow.put("phoneNumber", phoneNumber);
         phoneRow.put("subcriberCharge", subcriberCharge);
         phoneRow.putNull("vipPhoneCharge");
-        phoneRow.putNull("bookingRequestId");
+        if (bookingRequestId > 0) phoneRow.put("bookingRequestId", bookingRequestId);
+        else phoneRow.putNull("bookingRequestId");
         phoneRow.putNull("callDirectionId");
         phoneRow.putNull("objID");
 
@@ -313,8 +317,19 @@ public class Insert1900RegistrationGenerator implements Generator {
         ivoiceBody.set("registrationDetails", MAPPER.createArrayNode().add(regDetail));
 
         String ivoiceInsertUrl = SM_BASE + "/ivoice/api/registration/insert-registration-iframe";
-        trace(log, "POST " + ivoiceInsertUrl + " refCode=" + refCode + " phone=" + phoneNumber);
-        postJson(client, ivoiceInsertUrl, smToken, toJson(ivoiceBody), log);
+        trace(log, "POST " + ivoiceInsertUrl + " refCode=" + refCode + " phone=" + phoneNumber
+                + " bookingRequestId=" + bookingRequestId);
+        JsonNode ivoiceResult = postJson(client, ivoiceInsertUrl, smToken, toJson(ivoiceBody), log);
+        if (ivoiceResult != null) {
+            boolean ivoiceOk = ivoiceResult.path("success").asBoolean(true);
+            String ivoiceMsg = ivoiceResult.path("message").asText("");
+            if (!ivoiceOk) {
+                trace(log, "⚠ IVOICE insert lỗi (success=false): " + ivoiceMsg);
+                trace(log, "⚠ Tiếp tục BMS step nhưng 'Thông tin dịch vụ' có thể rỗng trên BMS");
+            } else {
+                trace(log, "✓ IVOICE insert thành công: " + (ivoiceMsg.isBlank() ? "OK" : ivoiceMsg));
+            }
+        }
 
         // Step 3: Submit BMS v2 registration (final, isUpdateTemp=false)
         String effectiveDatetime = effectiveDate + "T00:00:00";
