@@ -90,8 +90,10 @@ public class Approve1900RegistrationGenerator implements Generator {
                 .connectTimeout(Duration.ofSeconds(TIMEOUT_SECONDS)).build();
 
         // Step 1: get registrationId(s)
-        JsonNode opportunity = get(client, baseUrl + "/opportunities/" + opportunityId, bearerToken, log);
-        JsonNode services = opportunity.path("data").path("services");
+        JsonNode opportunity;
+        JsonNode services;
+        opportunity = get(client, baseUrl + "/opportunities/" + opportunityId, bearerToken, log);
+        services = opportunity.path("data").path("services");
         if (!services.isArray() || services.isEmpty()) {
             throw new GeneratorException("Opportunity " + opportunityId + " không có services/registrations");
         }
@@ -99,26 +101,48 @@ public class Approve1900RegistrationGenerator implements Generator {
         List<Map<String, Object>> results = new ArrayList<>();
         List<String> regCodes = new ArrayList<>();
 
-        for (JsonNode svc : services) {
-            int registrationId = svc.path("registrationId").asInt(0);
-            if (registrationId == 0) continue;
+        // Thử approve; nếu tất cả bị "không ở trạng thái" → chờ 3s và retry 1 lần (timing BMS)
+        for (int pass = 1; pass <= 2; pass++) {
+            results.clear();
+            boolean anyApproved = false;
+            boolean allSkippedNotPending = true;
 
-            int currentStatus = svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()
-                    ? PENDING : svc.path("bgdApprovalStatus").asInt(PENDING);
+            for (JsonNode svc : services) {
+                int registrationId = svc.path("registrationId").asInt(0);
+                if (registrationId == 0) continue;
 
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("registrationId", registrationId);
+                int currentStatus = svc.path("bgdApprovalStatus").isMissingNode() || svc.path("bgdApprovalStatus").isNull()
+                        ? PENDING : svc.path("bgdApprovalStatus").asInt(PENDING);
+                trace(log, "[pass" + pass + "] registrationId=" + registrationId + " bgdApprovalStatus=" + currentStatus
+                        + " raw=" + svc.path("bgdApprovalStatus"));
 
-            if (currentStatus == APPROVED) {
-                trace(log, "registrationId=" + registrationId + " đã duyệt rồi, bỏ qua");
-                row.put("skipped", true);
-                row.put("status", "already approved");
-            } else {
-                approveOne(client, baseUrl, bearerToken, registrationId, reason, log);
-                row.put("skipped", false);
-                row.put("status", "approved");
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("registrationId", registrationId);
+
+                if (currentStatus == APPROVED) {
+                    trace(log, "registrationId=" + registrationId + " đã duyệt rồi, bỏ qua");
+                    row.put("skipped", true);
+                    row.put("status", "already approved");
+                    allSkippedNotPending = false;
+                } else {
+                    boolean sent = approveOne(client, baseUrl, bearerToken, registrationId, reason, log);
+                    row.put("skipped", !sent);
+                    row.put("status", sent ? "approved" : "skipped_not_in_pending");
+                    if (sent) { anyApproved = true; allSkippedNotPending = false; }
+                }
+                results.add(row);
             }
-            results.add(row);
+
+            // Nếu pass 1 không approve được gì vì timing → wait và retry
+            if (pass == 1 && allSkippedNotPending && !results.isEmpty()) {
+                trace(log, "⚠ Tất cả registrations chưa ở trạng thái chờ duyệt — chờ 3s rồi retry…");
+                try { Thread.sleep(3000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                // Re-fetch opportunity để có status mới nhất
+                opportunity = get(client, baseUrl + "/opportunities/" + opportunityId, bearerToken, log);
+                services = opportunity.path("data").path("services");
+                continue;
+            }
+            break;
         }
 
         if (results.isEmpty()) {
@@ -142,7 +166,8 @@ public class Approve1900RegistrationGenerator implements Generator {
                 .build();
     }
 
-    private void approveOne(HttpClient client, String baseUrl, String bearerToken,
+    /** @return true nếu gửi approve thành công, false nếu registration không ở trạng thái phù hợp */
+    private boolean approveOne(HttpClient client, String baseUrl, String bearerToken,
             int registrationId, String reason, List<String> log) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("registrationId", registrationId);
@@ -151,9 +176,20 @@ public class Approve1900RegistrationGenerator implements Generator {
 
         String url = baseUrl + "/approval-opportunities/approve-registration";
         trace(log, "POST " + url + " registrationId=" + registrationId);
-        JsonNode resp = postJson(client, url, bearerToken, toJson(payload), log);
-        if (resp != null && resp.path("success").isBoolean() && !resp.path("success").asBoolean()) {
-            throw new GeneratorException("BMS trả success=false cho registrationId=" + registrationId + ": " + resp);
+        try {
+            JsonNode resp = postJson(client, url, bearerToken, toJson(payload), log);
+            if (resp != null && resp.path("success").isBoolean() && !resp.path("success").asBoolean()) {
+                throw new GeneratorException("BMS success=false: " + resp);
+            }
+            trace(log, "✓ Duyệt thành công registrationId=" + registrationId);
+            return true;
+        } catch (GeneratorException e) {
+            String msg = e.getMessage() != null ? e.getMessage() : "";
+            if (msg.contains("không ở trạng thái") || msg.contains("chờ phê duyệt")) {
+                trace(log, "⚠ registrationId=" + registrationId + " — không ở trạng thái chờ duyệt, bỏ qua");
+                return false;
+            }
+            throw e;
         }
     }
 

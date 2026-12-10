@@ -5451,6 +5451,9 @@
         return;
       }
 
+      // BMS xử lý async — chờ 3s để registration chuyển sang "Chờ BGĐ duyệt"
+      await new Promise(r => setTimeout(r, 3000));
+
       const approveLine = addLine1800();
       approveLine.textContent = `⏳ BGĐ duyệt YCHD ${svcLabel} (${opportunityId})…`;
       let regCodes = [];
