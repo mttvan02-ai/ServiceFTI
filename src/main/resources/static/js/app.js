@@ -5024,6 +5024,8 @@
     let selected1800Phone = null; // { phoneNumber, subcriberCharge }
     let book1800AvailPhones = []; // phones from sm-search-phone for YCBS booking
     const book1800SelectedPhones = new Map(); // key=phoneNumber, value=item for sm-book-phone
+    let lastBook1800RequestId = 0; // requestId từ lần book gần nhất (để re-poll)
+    let lastBook1800RequestCode = '';
     let book1800Page = 1;
     let book1800TotalPages = 1;
     let book1800Total = 0;
@@ -5280,6 +5282,8 @@
           const bd = bookResp.result.data;
           const requestId = bd.requestId || 0;
           const requestCode = bd.requestCode || '';
+          lastBook1800RequestId = requestId;
+          lastBook1800RequestCode = requestCode;
           step1.textContent = `✓ [1/3] YCBS ${svcLabel}: id=${requestId}${requestCode ? ' (' + requestCode + ')' : ''}`;
 
           // Poll duyệt
@@ -5303,11 +5307,53 @@
             } catch (_) {}
           }
           if (!approved) {
-            step2.textContent = `⚠ [2/3] YCBS chưa tự duyệt sau ${MAX_POLL} lần — kiểm tra SM portal`;
+            step2.textContent = `⚠ [2/3] YCBS chưa tự duyệt sau ${MAX_POLL} lần`;
             step2.classList.add('is-error');
+            // Hiện nút kiểm tra lại + hướng dẫn tìm trên SM portal
+            if (requestId > 0) {
+              const recheckBtn = UI.h('button', {
+                type: 'button', class: 'btn-secondary',
+                style: 'margin-top:6px;padding:5px 14px;font-size:12px;width:auto;background:#1d4ed8;color:#fff;border:none;border-radius:5px;font-weight:600;',
+                onclick: async () => {
+                  recheckBtn.disabled = true;
+                  recheckBtn.textContent = '⏳ Kiểm tra…';
+                  try {
+                    const { token: smTok } = await getCachedOrFreshSmToken(saleEmail);
+                    const sr = await api.generate('ivoice.sm-booking-status', { smToken: smTok, requestId, requestCode });
+                    const sd = sr.result.data;
+                    if (sd.approved) {
+                      const pns = (sd.phoneNumbers || '').split(',').map(s => s.trim()).filter(Boolean);
+                      if (pns.length) bookedPhones = pns;
+                      step2.textContent = `✓ [2/3] YCBS ${sd.requestCode || requestCode} đã duyệt`;
+                      step2.classList.remove('is-error');
+                      recheckBtn.remove();
+                      // Inject phones
+                      bookedPhones.forEach(pn => {
+                        if (!available1800Phones.find(r => r.phoneNumber === pn)) {
+                          available1800Phones.push({ phoneNumber: pn, subcriberCharge: 0 });
+                        }
+                      });
+                      selected1800Phone = null; renderPhone1800List();
+                      phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcLabel} — chọn 1 số bên dưới`;
+                      UI.toast('success', `YCBS đã duyệt — ${bookedPhones.join(', ')}`);
+                    } else {
+                      recheckBtn.textContent = `Kiểm tra lại (${sd.statusLabel || 'Chưa duyệt'})`;
+                      recheckBtn.disabled = false;
+                    }
+                  } catch (e) {
+                    recheckBtn.textContent = 'Kiểm tra lại (lỗi)';
+                    recheckBtn.disabled = false;
+                  }
+                },
+              }, `Kiểm tra lại YCBS id=${requestId}`);
+              book1800Status.appendChild(recheckBtn);
+              const hintEl = UI.h('div', { class: 'hint', style: 'margin-top:4px;font-size:11px;' },
+                `Tìm trên SM portal: Danh sách Yêu cầu Book Số → tìm id = ${requestId} → Duyệt`);
+              book1800Status.appendChild(hintEl);
+            }
           }
 
-          // Inject vào available1800Phones
+          // Inject vào available1800Phones (kể cả khi chưa approved, để có thể tạo YCHD thử)
           addL(`✓ [3/3] Số đặt chỗ: ${bookedPhones.join(', ')} — đã thêm vào ô chọn đầu số bên dưới`);
           bookedPhones.forEach(pn => {
             if (!available1800Phones.find(r => r.phoneNumber === pn)) {
@@ -5319,7 +5365,7 @@
           selected1800Phone = null;
           renderPhone1800List();
           phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcLabel} — chọn 1 số bên dưới`;
-          UI.toast('success', `Đặt chỗ ${svcLabel} ✓ — ${bookedPhones.join(', ')}`);
+          if (approved) UI.toast('success', `Đặt chỗ ${svcLabel} ✓ — ${bookedPhones.join(', ')}`);
         } catch (err) {
           step1.textContent = '✗ Đặt chỗ thất bại: ' + (err.message || err);
           step1.classList.add('is-error');
@@ -5466,15 +5512,22 @@
         const opportunityId = opportunityCodeInput.value.trim();
         const registrationId = parseInt(registrationIdInput.value, 10);
         const taxId = taxIdInput.value.trim();
-        const serviceId = parseInt(serviceId1800Input.value, 10);
+        let serviceId = parseInt(serviceId1800Input.value, 10);
         const districtId = parseInt(districtId1800Input.value, 10);
         if (!saleEmail || !opportunityId || !registrationId) {
           addLine1800().textContent = '✗ Điền Tài khoản Sale + Mã cơ hội (đợi tra cứu tự động xong)';
           return;
         }
         if (!serviceId) {
-          addLine1800().textContent = '✗ Điền Service ID (lấy từ GET /bms-service/api/registration/{id} → .data.serviceId)';
-          return;
+          const sidLine = addLine1800();
+          sidLine.textContent = '⏳ Lấy Service ID từ BMS…';
+          await fetchServiceId1800(saleEmail, registrationId);
+          serviceId = parseInt(serviceId1800Input.value, 10);
+          if (!serviceId) {
+            sidLine.textContent = '✗ Không lấy được Service ID — điền tay vào ô "Service ID" rồi thử lại';
+            return;
+          }
+          sidLine.textContent = `✓ Service ID = ${serviceId}`;
         }
         if (!districtId) {
           addLine1800().textContent = '✗ Điền District ID cho địa chỉ thanh toán (vd: 1000009799)';
