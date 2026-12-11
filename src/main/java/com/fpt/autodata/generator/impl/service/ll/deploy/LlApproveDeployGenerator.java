@@ -111,10 +111,14 @@ public class LlApproveDeployGenerator implements Generator {
             r.put("deployCode", dCode);
             r.put("registrationAddressCode", addrCode);
             r.put("channelType", row.path("channelTypeName").asText());
+            r.put("_contract", row.path("contractNo").asText());
+            r.put("_child", row.path("appendixContractNo").asText());
             try {
                 r.put("_pkg", Params.optString(p, "subServiceConfigCode", "").trim()); // gói user chọn ở UI (đọc trong ensureServicePackage)
                 r.put("status", approveOne(addrCode, dCode, token, blockId, stopAfter, img, log, r));
                 r.remove("_pkg");
+                r.remove("_contract");
+                r.remove("_child");
             } catch (RuntimeException e) {
                 r.put("status", "LỖI: " + e.getMessage());
                 log.add(dCode + ": " + e.getMessage());
@@ -131,7 +135,7 @@ public class LlApproveDeployGenerator implements Generator {
     }
 
     /** Loại dịch vụ mà màn triển khai SM bắt buộc chọn "Gói dịch vụ" (llLookup.enum Jt, bundle 2026-12-08). */
-    private static final java.util.Set<Integer> NEED_SERVICE_PACKAGE =
+    static final java.util.Set<Integer> NEED_SERVICE_PACKAGE =
         java.util.Set.of(11001, 11004, 11005, 11010, 11011, 11012, 11013, 11014, 11017, 11019);
 
     private void ensureServicePackage(String addrCode, JsonNode d, int svc, String token, List<String> log, Map<String, Object> r) {
@@ -162,7 +166,15 @@ public class LlApproveDeployGenerator implements Generator {
         b.put("connectorStandardCode", textOrNull(reg, "connectorStandardCode"));
         b.put("cableTypeInternationalCode", textOrNull(ad, "cableTypeInternationalCode"));
         b.put("idcDevicePort", textOrNull(ad, "idcDevicePort"));
-        mustOk(api.call("PUT", "deploys/" + addrCode + "/service", token, b), "Cập nhật thông tin dịch vụ triển khai (Gói dịch vụ)");
+        LlSmApiSupport.Result sr = api.call("PUT", "deploys/" + addrCode + "/service", token, b);
+        // SM chỉ cho sửa gói khi phiếu "chưa phân công"; FE KHÔNG bắt chọn gói trước "Đề nghị triển khai" (verify UI 2026-12-11,
+        // HNTK009522) → phiếu đã gửi PTS/thao tác tay mà thiếu gói thì không cứu được: cảnh báo rồi duyệt tiếp, không dừng.
+        if (!sr.ok() && sr.json() != null && sr.json().path("code").asText("").contains("DEPLOY_NOT_ELIGIBLE_FOR_SERVICE_UPDATE")) {
+            r.put("servicePackage", "(trống — SM khoá sửa)");
+            log.add(addrCode + ": ⚠ Gói dịch vụ trống nhưng phiếu đã phân công → SM không cho cập nhật, duyệt tiếp các bước còn lại");
+            return;
+        }
+        mustOk(sr, "Cập nhật thông tin dịch vụ triển khai (Gói dịch vụ)");
         r.put("servicePackage", pick.path("name").asText());
         log.add(addrCode + ": Gói dịch vụ = " + pick.path("name").asText() + " (" + pick.path("code").asText() + ")");
     }
@@ -215,8 +227,19 @@ public class LlApproveDeployGenerator implements Generator {
         ensureServicePackage(addrCode, d, svc, token, log, r); // chạy TRƯỚC mọi bước: SM chỉ cho sửa khi phiếu chưa phân công
         // Tạm chưa hỗ trợ (báo rõ; chỉ điền Gói dịch vụ ở trên, không thao tác gì khác): ISP Khác/OFFNET cần nghiệm thu PL trên BMO trước;
         // SD-WAN gói 11020–11023 đề nghị triển khai đi qua partner optimal-assign (chưa tự động được).
-        if (OFFNET.contains(channel) || ISP_KHAC.equals(sub))
-            return "Chưa hỗ trợ: triển khai OFFNET / ISP Khác (kênh " + channel + ") cần nghiệm thu phụ lục trên BMO — tool tạm chưa hỗ trợ.";
+        // OFFNET / ISP Khác: phải xong phiếu BMO (ll.bmo-approve) trước. 6102 (không qua FPT): BMO nghiệm thu mã → SM tự
+        // "Thành công" (đã xử lý ở nhánh FINAL_SUCCESS trên). 6101 (qua FPT) / ISP Khác: lấy Nhà cung cấp từ BMO làm đối tác
+        // triển khai thuê bao ISP Khác (504) — user 2026-12-11.
+        JsonNode bmoDetail = null;
+        if (OFFNET.contains(channel) || ISP_KHAC.equals(sub)) {
+            bmoDetail = bmoDetail(String.valueOf(r.get("_contract")), String.valueOf(r.get("_child")), token);
+            if (bmoDetail == null)
+                return "Chờ BMO: chưa thấy phiếu BMO Hoàn tất cho " + r.get("_contract") + " / " + r.get("_child") + " — chạy Duyệt BMO trước.";
+            if ("6102".equals(channel))
+                return "Chờ BMO: BMO đã Hoàn tất nhưng phiếu chưa tự Thành công (kênh 6102) — kiểm tra nghiệm thu mã " + r.get("_child") + " trên BMO.";
+            if (sub.isEmpty()) sub = ISP_KHAC;
+            r.put("unit", sub);
+        }
         if (SDWAN.contains(svc))
             return "Chưa hỗ trợ: SD-WAN gói (" + svc + ") — đề nghị triển khai đi qua đối tác optimal-assign, tool tạm chưa hỗ trợ.";
         if (!DONE.equals(dep.path("subscriptionStatusCode").asText())) {
@@ -227,16 +250,18 @@ public class LlApproveDeployGenerator implements Generator {
                 b.put("note", null);
                 b.put("estimatedFinishDate", tomorrow);
             } else if (ISP_KHAC.equals(sub)) {
-                if (dep.path("partnerId").isMissingNode() || dep.path("partnerId").isNull())
-                    throw new GeneratorException("Phiếu ISP Khác chưa có đối tác (deploy.partnerId) — kiểm tra Đối tác ở phiếu khảo sát.");
+                boolean hasPartner = dep.path("partnerId").isNumber();
+                if (!hasPartner && (bmoDetail == null || !bmoDetail.path("supplierId").isNumber()))
+                    throw new GeneratorException("Phiếu ISP Khác chưa có đối tác (deploy.partnerId) và BMO không có Nhà cung cấp.");
                 b.put("subscriptionCode", sub);
                 b.put("deploymentDate", now);
                 b.put("note", null);
                 b.put("appointmentDate", now);
                 b.put("estimatedFinishDate", now);
                 b.put("statusCode", DONE);
-                b.put("partnerId", dep.path("partnerId").asLong());
-                b.put("offnetName", dep.path("offnetName").isNull() ? null : dep.path("offnetName").asText(null));
+                b.put("partnerId", hasPartner ? dep.path("partnerId").asLong() : bmoDetail.path("supplierId").asLong());
+                b.put("offnetName", hasPartner ? (dep.path("offnetName").isNull() ? null : dep.path("offnetName").asText(null))
+                    : bmoDetail.path("supplierName").asText(null));
                 b.put("expectedDate", now);
                 b.put("appointmentHourCode", null);
                 b.put("isCustomerConfirmed", false);
@@ -317,6 +342,25 @@ public class LlApproveDeployGenerator implements Generator {
         log.add(dCode + ": Kết quả triển khai cuối cùng = " + after.path("finalStatusName").asText());
         return FINAL_SUCCESS.equals(after.path("finalStatusCode").asText())
             ? "Thành công" : "Đã gửi kết quả cuối nhưng trạng thái = " + after.path("finalStatusName").asText();
+    }
+
+    /** Dòng mã triển khai (details[]) của phiếu BMO đã Hoàn tất cho HĐ; null nếu chưa có / chưa Hoàn tất. */
+    private JsonNode bmoDetail(String contract, String child, String token) {
+        for (int page = 1; page <= 10; page++) {
+            LlSmApiSupport.Result lr = api.call(LlSmApiSupport.BMO_BASE, "GET", "registrations?pageNumber=" + page + "&pageSize=100", token, null);
+            if (!lr.ok()) return null;
+            JsonNode rows = lr.json().path("data").path("items");
+            if (!rows.isArray() || rows.isEmpty()) return null;
+            for (JsonNode x : rows) {
+                if (!contract.equals(x.path("contract").asText()) || x.path("approvalStep").asInt() != LlBmoApproveGenerator.STEP_DONE) continue;
+                LlSmApiSupport.Result dr = api.call(LlSmApiSupport.BMO_BASE, "GET", "registrations/" + x.path("id").asLong(), token, null);
+                if (!dr.ok()) continue;
+                for (JsonNode d : dr.json().path("data").path("details"))
+                    if (child.equals(d.path("contractChild").asText())) return d;
+            }
+            if (rows.size() < 100) return null;
+        }
+        return null;
     }
 
     /** Đơn vị đã gán trên phiếu triển khai; trống thì suy từ đơn vị khảo sát tương ứng. */
