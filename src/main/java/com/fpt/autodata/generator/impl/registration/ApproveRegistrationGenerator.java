@@ -145,6 +145,7 @@ public class ApproveRegistrationGenerator implements Generator {
                 int currentStatus = svc.path("bgdApprovalStatus").asInt(PENDING);
                 Map<String, Object> row = new LinkedHashMap<>();
                 row.put("registrationId", registrationId);
+                row.put("serviceTypeName", svc.path("serviceTypeName").asText(""));
                 if (currentStatus == APPROVED && onlyPending) {
                     trace(log, "registrationId " + registrationId + " đã BGĐ duyệt từ trước — bỏ qua (onlyPending)");
                     continue;
@@ -184,10 +185,25 @@ public class ApproveRegistrationGenerator implements Generator {
         }
 
         if (results.isEmpty()) {
-            String reason2 = allNullSkipped
-                    ? "bgdApprovalStatus vẫn null sau 2 lần thử — BMS chưa xử lý xong YCHD vừa tạo"
-                    : "Opportunity " + opportunityId + " has services but none carry a registrationId yet";
-            throw new GeneratorException(reason2);
+            if (allNullSkipped)
+                throw new GeneratorException("bgdApprovalStatus vẫn null sau 2 lần thử — BMS chưa xử lý xong YCHD vừa tạo");
+            // Báo rõ trạng thái từng dịch vụ (bản cũ luôn ghi "none carry a registrationId" — sai khi cơ hội đã duyệt hết
+            // và user bấm "Tiếp tục" (onlyPending), CH00087095 2026-12-11).
+            List<String> st = new ArrayList<>();
+            int withId = 0;
+            for (JsonNode svc : services) {
+                int rid = svc.path("registrationId").asInt(0);
+                if (rid == 0) continue;
+                withId++;
+                JsonNode b = svc.path("bgdApprovalStatus");
+                String s = b.isMissingNode() || b.isNull() ? "chưa gửi YC HĐ/PL"
+                        : b.asInt() == APPROVED ? "BGĐ đã duyệt" : b.asInt() == PENDING ? "chờ BGĐ duyệt" : "bgd=" + b.asText();
+                st.add(svc.path("serviceTypeName").asText(String.valueOf(rid)) + " (" + rid + "): " + s);
+            }
+            if (withId == 0)
+                throw new GeneratorException("Cơ hội " + opportunityId + " chưa có dịch vụ nào có registrationId (chưa qua bước Yêu cầu tạo HĐ)");
+            throw new GeneratorException("Không có YC HĐ/PL nào " + (onlyPending ? "đang chờ BGĐ duyệt" : "cần duyệt")
+                    + (onlyIds.isEmpty() ? "" : " trong " + onlyIds) + " — " + String.join("; ", st));
         }
 
         // Look up the CM-side refCode (regCode, e.g. "CMR2614586") for each
@@ -199,9 +215,22 @@ public class ApproveRegistrationGenerator implements Generator {
             if (regCode != null) regCodes.add(regCode);
         }
 
+        // Dịch vụ đã có registrationId nhưng CHƯA gửi YC HĐ/PL (bgd null) — để UI "Tiếp tục" báo bước còn thiếu.
+        List<Map<String, Object>> notSent = new ArrayList<>();
+        for (JsonNode svc : services) {
+            int rid = svc.path("registrationId").asInt(0);
+            JsonNode b = svc.path("bgdApprovalStatus");
+            if (rid == 0 || !(b.isMissingNode() || b.isNull())) continue;
+            if (!onlyIds.isEmpty() && !onlyIds.contains(rid)) continue;
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("registrationId", rid);
+            m.put("serviceTypeName", svc.path("serviceTypeName").asText(""));
+            notSent.add(m);
+        }
         return result()
                 .put("opportunityId", opportunityId)
                 .put("registrations", results)
+                .put("notSent", notSent)
                 .put("regCodes", regCodes)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
