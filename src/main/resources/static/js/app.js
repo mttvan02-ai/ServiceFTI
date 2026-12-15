@@ -4488,8 +4488,9 @@
           'Chưa có số — bấm "Tải số" để lấy danh sách.'));
         return;
       }
+      const BN_COL = 'width:100px;flex-shrink:0;text-align:center;';
       const allChecked = smAvailablePhones.every(r => smSelectedPhones.has(r.phoneNumber || r.phoneNumbers?.[0]));
-      const allCb = UI.h('input', { type: 'checkbox', checked: allChecked, style: 'margin-right:4px;',
+      const allCb = UI.h('input', { type: 'checkbox', checked: allChecked,
         onchange: (e) => {
           smAvailablePhones.forEach((row) => {
             const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
@@ -4497,20 +4498,37 @@
             else smSelectedPhones.delete(pn);
           });
           renderSmBookPhoneList();
+          updateSmBnPanel();
         }
       });
-      smBookPhoneListBody.appendChild(UI.h('label', { style: 'display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid var(--ink-700);margin-bottom:4px;cursor:pointer;' },
-        allCb, UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả trang này (${smAvailablePhones.length} số)`)));
+      smBookPhoneListBody.appendChild(UI.h('div', { style: 'display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid var(--ink-700);margin-bottom:4px;' },
+        allCb,
+        UI.h('span', { style: `${BN_COL}font-size:11px;color:var(--ink-400);font-weight:600;` }, 'Voice BrandName'),
+        UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả (${smAvailablePhones.length} số)`)));
       smAvailablePhones.forEach((row) => {
         const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
         const cb = UI.h('input', { type: 'checkbox', checked: smSelectedPhones.has(pn),
-          onchange: (e) => { if (e.target.checked) smSelectedPhones.set(pn, toBookItem(row)); else smSelectedPhones.delete(pn); }
+          onchange: (e) => {
+            if (e.target.checked) smSelectedPhones.set(pn, toBookItem(row));
+            else smSelectedPhones.delete(pn);
+            updateSmBnPanel();
+          }
+        });
+        const bnCb = UI.h('input', { type: 'checkbox', checked: !!row._vbn,
+          title: 'Voice BrandName — tick để book kèm BrandName' });
+        bnCb.addEventListener('change', (e) => {
+          row._vbn = e.target.checked;
+          const item = smSelectedPhones.get(pn);
+          if (item) { item.isVoiceBrandName = e.target.checked; smSelectedPhones.set(pn, item); }
+          updateSmBnPanel();
         });
         const price = row.price ? `${Number(row.price).toLocaleString('vi-VN')}đ` : 'Miễn phí';
         const typeName = row.phoneNumberType || row.typeNumberName || '';
-        smBookPhoneListBody.appendChild(UI.h('label', { style: 'display:flex;align-items:center;gap:6px;padding:2px 0;cursor:pointer;' },
+        smBookPhoneListBody.appendChild(UI.h('div', { style: 'display:flex;align-items:center;gap:6px;padding:2px 0;' },
           cb,
-          UI.h('span', { style: 'font-family:monospace;font-size:12px;min-width:110px;' }, pn),
+          UI.h('div', { style: `${BN_COL}display:flex;justify-content:center;` }, bnCb),
+          UI.h('span', { style: 'font-family:monospace;font-size:12px;min-width:110px;cursor:pointer;',
+            onclick: () => cb.click() }, pn),
           UI.h('span', { class: 'hint', style: 'font-size:11px;min-width:70px;' }, price),
           typeName && typeName !== 'Bình thường'
             ? UI.h('span', { class: 'hint', style: 'font-size:11px;color:var(--accent-warn,#e8a95c);' }, typeName)
@@ -4525,7 +4543,7 @@
         price: row.price || 0,
         proposedPrice: row.suggestedPrice ?? row.price ?? 0,
         typeNumber: row.typeDetail ?? row.typeNumber ?? 99,
-        isVoiceBrandName: row.isVoiceBrandName || false,
+        isVoiceBrandName: row._vbn ?? row.isVoiceBrandName ?? false,
       };
     }
 
@@ -4618,7 +4636,14 @@
           smBookStatus.appendChild(l); return l;
         };
 
-        const items = [...smSelectedPhones.values()];
+        // Inject VBN fields cho các số đã tick Voice BrandName
+        const bnDirId = Number(smBnCallDirSelect.value);
+        const bnDirName = smBnCallDirSelect.selectedOptions[0]?.textContent || 'Viettel';
+        const bnId = Number(smBnIdInput.value) || 0;
+        const items = [...smSelectedPhones.values()].map(item => {
+          if (!item.isVoiceBrandName) return item;
+          return { ...item, brandNameId: bnId, callDirections: [{ callDirectionId: bnDirId, callDirectionName: bnDirName }] };
+        });
         const numbers = items.flatMap(i => i.phoneNumbers).join(', ');
         const step1 = addL(`⏳ [1/3] Đăng ký ${numbers}…`);
         try {
@@ -4727,6 +4752,36 @@
         finally { autoBookPhoneButton.disabled = false; }
       },
     }, 'Auto-book');
+
+    // ── Voice BrandName panel cho Điện thoại cố định ─────────────────────────
+    // callDirectionId thực từ curl booking-requests DTCD 2026-12-15:
+    //   7 = Vietnamobile, 21 = MobiFone (các nhà mạng khác cần xác nhận thêm)
+    const PHONE_VBN_DIRS = [
+      { id: 2, name: 'Viettel' }, { id: 1, name: 'VinaPhone' },
+      { id: 21, name: 'MobiFone' }, { id: 7, name: 'Vietnamobile' },
+      { id: 4, name: 'Gmobile' },
+    ];
+    const smBnCallDirSelect = UI.h('select', { class: 'app-select' },
+      ...PHONE_VBN_DIRS.map(d => UI.h('option', { value: String(d.id) }, d.name)));
+    smBnCallDirSelect.value = '2'; // Viettel mặc định
+    const smBnIdInput = UI.h('input', {
+      class: 'app-input', type: 'number', value: '0',
+      placeholder: 'vd: 305 — ID BrandName trên SM portal', style: 'max-width:160px;',
+    });
+    const smBnPanel = UI.h('div', {
+      style: 'display:none;margin:6px 0;padding:8px 10px;border:1px solid #d97706;border-radius:6px;background:rgba(217,119,6,0.08);',
+    },
+      UI.h('div', { class: 'field-label', style: 'margin-bottom:6px;' },
+        UI.h('span', { class: 'lbl', style: 'color:#f59e0b;' }, 'Cấu hình Voice BrandName'),
+        UI.h('span', { class: 'hint', style: 'font-size:11px;' }, 'áp dụng cho tất cả số đã tick VBN')),
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;' },
+        field('Hướng gọi (callDirectionId)', smBnCallDirSelect, '7=Vietnamobile, 21=MobiFone (từ curl thực)'),
+        field('BrandName ID', smBnIdInput, 'ID BrandName trên SM portal — vd: 305')));
+
+    function updateSmBnPanel() {
+      const anyBn = [...smSelectedPhones.values()].some(i => i.isVoiceBrandName);
+      smBnPanel.style.display = anyBn ? 'block' : 'none';
+    }
 
     async function searchPhones() {
       const saleEmail = currentSaleEmail();
@@ -5109,6 +5164,7 @@
           UI.h('span', { class: 'hint', style: 'margin-left:6px;' }, '—'), autoBookPhoneButton),
         smBookPaginationBar,
         UI.h('div', { style: 'max-height:320px;overflow-y:auto;border:1px solid var(--ink-700);border-radius:4px;padding:6px 10px;margin:6px 0 8px;' }, smBookPhoneListBody),
+        smBnPanel,
         UI.h('div', { style: 'margin-bottom:8px;' }, bookSmPhoneButton),
         smApprovedPhoneListBody,
         smApprovedStatus,
