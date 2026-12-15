@@ -4416,6 +4416,7 @@
     let smBookPageSize = 25;
     const SM_PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
     const smSelectedPhones = new Map(); // phoneNumber → {phoneNumbers, price, typeNumber, isVoiceBrandName}
+    let smPendingAutoSelect = new Set(); // phone numbers cần auto-tick sau khi searchPhones reload
 
     // ── Approved phones (after booking approved) ────────────────────────────
     let smApprovedPhones = []; // approved phone strings from booking
@@ -4507,15 +4508,21 @@
         UI.h('span', { class: 'hint', style: 'font-size:11px;' }, `Chọn tất cả (${smAvailablePhones.length} số)`)));
       smAvailablePhones.forEach((row) => {
         const pn = row.phoneNumber || row.phoneNumbers?.[0] || '(?)';
+        const bnCb = UI.h('input', { type: 'checkbox', checked: !!row._vbn,
+          title: 'Voice BrandName — tick để book kèm BrandName' });
         const cb = UI.h('input', { type: 'checkbox', checked: smSelectedPhones.has(pn),
           onchange: (e) => {
-            if (e.target.checked) smSelectedPhones.set(pn, toBookItem(row));
-            else smSelectedPhones.delete(pn);
+            if (e.target.checked) {
+              smSelectedPhones.set(pn, toBookItem(row));
+            } else {
+              smSelectedPhones.delete(pn);
+              // Auto untick VBN checkbox khi bỏ chọn số
+              bnCb.checked = false;
+              row._vbn = false;
+            }
             updateSmBnPanel();
           }
         });
-        const bnCb = UI.h('input', { type: 'checkbox', checked: !!row._vbn,
-          title: 'Voice BrandName — tick để book kèm BrandName' });
         bnCb.addEventListener('change', (e) => {
           row._vbn = e.target.checked;
           const item = smSelectedPhones.get(pn);
@@ -4574,6 +4581,11 @@
     async function loadSmPhones() {
       const saleEmail = currentSaleEmail();
       if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+      // Clear selections + reset _vbn + clear direction checkboxes khi tải lại
+      smSelectedPhones.clear();
+      smAvailablePhones.forEach(r => { r._vbn = false; });
+      Object.values(smBnDirChecks).forEach(cb => { cb.checked = false; });
+      updateSmBnPanel();
       smBookStatus.innerHTML = '';
       smBookPaginationBar.innerHTML = '';
       const line = UI.h('div', { class: 'autoflow-line' }, `⏳ Tải trang ${smBookPage}…`);
@@ -4608,6 +4620,17 @@
       }
     }
 
+    // Pre-warm SM token ngay khi section mount → click "Tải số" lần đầu không phải chờ login
+    setTimeout(() => {
+      const email = currentSaleEmail();
+      if (email) getCachedOrFreshSmToken(email).catch(() => {});
+    }, 500);
+    // Khi sale thay đổi → warm token mới luôn
+    saleInput.addEventListener('change', () => {
+      const email = currentSaleEmail();
+      if (email) getCachedOrFreshSmToken(email).catch(() => {});
+    });
+
     const loadSmPhonesButton = UI.h('button', { type: 'button', class: 'btn-secondary',
       style: 'padding:5px 14px;font-size:12px;width:auto;background:#1d4ed8;color:#fff;border:none;border-radius:5px;font-weight:600;',
       onclick: () => { smBookPage = 1; loadSmPhones(); }
@@ -4637,12 +4660,23 @@
         };
 
         // Inject VBN fields cho các số đã tick Voice BrandName
-        const bnDirId = Number(smBnCallDirSelect.value);
-        const bnDirName = smBnCallDirSelect.selectedOptions[0]?.textContent || 'Viettel';
-        const bnId = Number(smBnIdInput.value) || 0;
+        const bnId = Number(smBnSelect.value) || 0;
+        const checkedDirs = getCheckedCallDirs();
+        if ([...smSelectedPhones.values()].some(i => i.isVoiceBrandName)) {
+          if (bnId === 0) {
+            UI.toast('error', 'Chưa chọn BrandName — bấm "Tải BrandName" rồi chọn trước khi đăng ký');
+            bookSmPhoneButton.disabled = false;
+            return;
+          }
+          if (checkedDirs.length === 0) {
+            UI.toast('error', 'Chọn ít nhất 1 Hướng gọi trước khi đăng ký');
+            bookSmPhoneButton.disabled = false;
+            return;
+          }
+        }
         const items = [...smSelectedPhones.values()].map(item => {
           if (!item.isVoiceBrandName) return item;
-          return { ...item, brandNameId: bnId, callDirections: [{ callDirectionId: bnDirId, callDirectionName: bnDirName }] };
+          return { ...item, brandNameId: bnId, callDirections: checkedDirs };
         });
         const numbers = items.flatMap(i => i.phoneNumbers).join(', ');
         const step1 = addL(`⏳ [1/3] Đăng ký ${numbers}…`);
@@ -4691,20 +4725,20 @@
             bookedPhones = items.flatMap(i => i.phoneNumbers);
           }
 
-          // ── Bước 3: Inject vào danh sách SĐT trên + auto-select ─────
+          // ── Bước 3: Reload danh sách SĐT + auto-select số vừa book ──────
           addL(`✓ [3/3] Đầu số đã đăng ký: ${bookedPhones.join(', ')}`);
           smApprovedPhones = bookedPhones;
           renderApprovedPhoneList(bookedPhones);
-          // Thêm số đã book vào danh sách "SỐ ĐIỆN THOẠI" phía trên để tạo YCHD
-          bookedPhones.forEach(pn => {
-            const existing = availablePhones.find(r => r.phoneNumber === pn);
-            if (!existing) {
-              availablePhones.push({ id: 'sm-booked-' + pn, phoneNumber: pn, subcriberCharge: 0 });
-            }
-            const ph = availablePhones.find(r => r.phoneNumber === pn);
-            if (ph) selectedPhoneIds.add(ph.id);
-          });
-          renderPhoneList();
+          // Đánh dấu các số vừa book để auto-select sau khi searchPhones reload
+          bookedPhones.forEach(pn => smPendingAutoSelect.add(pn));
+          // Nếu book VBN → switch platform sang Voice Brandname rồi reload
+          // để hiện toàn bộ số VBN đã book của KH (không chỉ số vừa book)
+          const hasVbn = items.some(i => i.isVoiceBrandName);
+          if (hasVbn) {
+            platformSelect.value = '2'; // silent — không trigger change event
+          }
+          // Reload phone list từ API (lấy đúng platform) + tự tick số vừa book
+          await searchPhones();
           phoneStatus.textContent = `✓ Số vừa đăng ký: ${bookedPhones.join(', ')} (đã tự chọn)`;
 
         } catch (err) {
@@ -4754,29 +4788,111 @@
     }, 'Auto-book');
 
     // ── Voice BrandName panel cho Điện thoại cố định ─────────────────────────
-    // callDirectionId thực từ curl booking-requests DTCD 2026-12-15:
-    //   7 = Vietnamobile, 21 = MobiFone (các nhà mạng khác cần xác nhận thêm)
+    // callDirectionId captured live từ 2 curl booking-requests thực 2026-12-15:
+    //   1=VinaPhone, 2=Viettel, 7=Vietnamobile, 10=I-Telecom,
+    //   18=Wintel, 19=GTEL, 21=MobiFone
+    // Booking VBN có thể gửi NHIỀU callDirections cùng lúc (array).
     const PHONE_VBN_DIRS = [
-      { id: 2, name: 'Viettel' }, { id: 1, name: 'VinaPhone' },
-      { id: 21, name: 'MobiFone' }, { id: 7, name: 'Vietnamobile' },
-      { id: 4, name: 'Gmobile' },
+      { id: 1, name: 'VinaPhone' }, { id: 2, name: 'Viettel' },
+      { id: 7, name: 'Vietnamobile' }, { id: 10, name: 'I-Telecom' },
+      { id: 18, name: 'Wintel' }, { id: 19, name: 'GTEL' },
+      { id: 21, name: 'MobiFone' },
     ];
-    const smBnCallDirSelect = UI.h('select', { class: 'app-select' },
-      ...PHONE_VBN_DIRS.map(d => UI.h('option', { value: String(d.id) }, d.name)));
-    smBnCallDirSelect.value = '2'; // Viettel mặc định
-    const smBnIdInput = UI.h('input', {
-      class: 'app-input', type: 'number', value: '0',
-      placeholder: 'vd: 305 — ID BrandName trên SM portal', style: 'max-width:160px;',
+
+    // Checkbox group để chọn nhiều hướng gọi
+    const smBnDirBox = UI.h('div', {
+      style: 'display:flex;flex-wrap:wrap;gap:6px 12px;padding:6px 0;',
     });
+    const smBnDirChecks = {}; // id → checkbox element
+    PHONE_VBN_DIRS.forEach(d => {
+      const cb = UI.h('input', { type: 'checkbox', value: String(d.id) });
+      smBnDirChecks[d.id] = cb;
+      smBnDirBox.appendChild(UI.h('label', { style: 'display:flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;' }, cb, d.name));
+    });
+    // Mặc định tick Viettel
+    smBnDirChecks[2].checked = true;
+
+    function getCheckedCallDirs() {
+      return PHONE_VBN_DIRS
+        .filter(d => smBnDirChecks[d.id]?.checked)
+        .map(d => ({ callDirectionId: d.id, callDirectionName: d.name }));
+    }
+
+    // BrandName dropdown — load từ API ivoice.sm-get-brand-names
+    const smBnSelect = UI.h('select', { class: 'app-select', style: 'min-width:200px;' },
+      UI.h('option', { value: '' }, '— Chọn BrandName (bấm Tải) —'));
+    const smBnLoadBtn = UI.h('button', {
+      type: 'button', class: 'btn-secondary',
+      style: 'padding:4px 10px;font-size:12px;width:auto;background:#374151;color:#e5e7eb;border:none;border-radius:4px;cursor:pointer;white-space:nowrap;',
+      onclick: async () => {
+        const saleEmail = currentSaleEmail();
+        if (!saleEmail) { UI.toast('error', 'Điền Tài khoản Sale trước'); return; }
+        smBnLoadBtn.disabled = true;
+        smBnLoadBtn.textContent = '⏳ Đang tải…';
+        try {
+          const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+          const resp = await api.generate('ivoice.sm-get-brand-names', { smToken });
+          const allBrands = resp.result.data.brandNames || [];
+          // Chỉ giữ brand còn hạn sử dụng: toDate >= hôm nay hoặc không có toDate
+          const now = Date.now();
+          const brands = allBrands.filter(b => {
+            if (!b.toDate) return true;
+            return new Date(b.toDate).getTime() >= now;
+          });
+          smBnSelect.innerHTML = '';
+          if (brands.length === 0) {
+            smBnSelect.appendChild(UI.h('option', { value: '' }, '— Không có BrandName còn hạn —'));
+          } else {
+            smBnSelect.appendChild(UI.h('option', { value: '' }, `— Chọn BrandName (${brands.length}/${allBrands.length} còn hạn) —`));
+            brands.forEach(b => {
+              const id = b.id ?? b.brandNameId ?? b.brandId ?? '';
+              const name = b.name ?? b.brandName ?? b.brandNameCode ?? String(id);
+              const opt = UI.h('option', { value: String(id) }, name + ' (id=' + id + ')');
+              smBnSelect.appendChild(opt);
+              // Parse networkProvider → callDirs để auto-tick khi chọn brand
+              let callDirs = Array.isArray(b.callDirections) ? b.callDirections : null;
+              if (!callDirs && b.networkProvider) {
+                try {
+                  const providers = JSON.parse(b.networkProvider);
+                  if (Array.isArray(providers) && providers.length > 0) {
+                    callDirs = providers.map(p => ({ callDirectionId: p.Id, callDirectionName: p.Name }));
+                  }
+                } catch (_) {}
+              }
+              opt._callDirs = callDirs;
+            });
+          }
+          smBnLoadBtn.textContent = `✓ Đã tải (${brands.length}/${allBrands.length})`;
+        } catch (e) {
+          smBnLoadBtn.textContent = '✗ Lỗi';
+          UI.toast('error', 'Tải BrandName thất bại: ' + (e.message || e));
+        } finally {
+          smBnLoadBtn.disabled = false;
+        }
+      },
+    }, 'Tải BrandName');
+
+    // Khi chọn BrandName → auto-tick checkbox theo networkProvider của brand
+    smBnSelect.addEventListener('change', () => {
+      const opt = smBnSelect.selectedOptions[0];
+      if (opt?._callDirs?.length) {
+        const supportedIds = new Set(opt._callDirs.map(cd => cd.callDirectionId ?? cd.id));
+        Object.entries(smBnDirChecks).forEach(([id, cb]) => {
+          cb.checked = supportedIds.has(Number(id));
+        });
+      }
+    });
+
     const smBnPanel = UI.h('div', {
       style: 'display:none;margin:6px 0;padding:8px 10px;border:1px solid #d97706;border-radius:6px;background:rgba(217,119,6,0.08);',
     },
       UI.h('div', { class: 'field-label', style: 'margin-bottom:6px;' },
         UI.h('span', { class: 'lbl', style: 'color:#f59e0b;' }, 'Cấu hình Voice BrandName'),
         UI.h('span', { class: 'hint', style: 'font-size:11px;' }, 'áp dụng cho tất cả số đã tick VBN')),
-      UI.h('div', { style: 'display:grid;grid-template-columns:1fr 1fr;gap:8px;' },
-        field('Hướng gọi (callDirectionId)', smBnCallDirSelect, '7=Vietnamobile, 21=MobiFone (từ curl thực)'),
-        field('BrandName ID', smBnIdInput, 'ID BrandName trên SM portal — vd: 305')));
+      UI.h('div', { style: 'display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:start;' },
+        field('Hướng gọi (chọn nhiều)', smBnDirBox, '1=VinaPhone,2=Viettel,7=VMob,10=I-Tel,18=Wintel,19=GTEL,21=Mobi'),
+        smBnLoadBtn,
+        field('BrandName', smBnSelect, 'Bấm "Tải BrandName" để load từ SM API')));
 
     function updateSmBnPanel() {
       const anyBn = [...smSelectedPhones.values()].some(i => i.isVoiceBrandName);
@@ -4796,6 +4912,14 @@
         });
         availablePhones = resp.result.data.phones || [];
         selectedPhoneIds.clear();
+        // Auto-select các số vừa book (nếu có) sau khi reload
+        if (smPendingAutoSelect.size > 0) {
+          availablePhones.forEach(r => {
+            const pn = r.phoneNumber || r.phoneNumbers?.[0] || '';
+            if (smPendingAutoSelect.has(pn)) selectedPhoneIds.add(r.id);
+          });
+          smPendingAutoSelect.clear();
+        }
         renderPhoneList();
         phoneStatus.textContent = `✓ Tìm thấy ${availablePhones.length} số điện thoại`;
       } catch (err) {
@@ -7979,6 +8103,10 @@
     },
       field('Loại dịch vụ (Đầu số thoại)', typeSelect),
       derivedSummary);
+
+    // Pre-warm token LL_LOOKUP_USER (chuyennt5) ngay khi card mount → tra cứu cơ hội
+    // lần đầu không phải chờ đăng nhập CAS (giống IDC card ở line 659).
+    getCachedOrFreshToken(toLoginEmail(LL_LOOKUP_USER)).catch(() => {});
 
     return UI.h('article', { class: 'gen-card' },
       typePickerBar,
