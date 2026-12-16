@@ -5106,7 +5106,13 @@
           const bd = bookResp.result.data;
           const requestId = bd.requestId || 0;
           const requestCode = bd.requestCode || '';
-          step1.textContent = `✓ [1/3] Đã đăng ký YCBS: id=${requestId}${requestCode ? ' (' + requestCode + ')' : ''}`;
+          // Dùng phoneNumbers từ backend (chứa TẤT CẢ số đã submit) làm nguồn gốc
+          const allSubmittedPhones = Array.isArray(bd.phoneNumbers) && bd.phoneNumbers.length > 0
+            ? bd.phoneNumbers
+            : items.flatMap(i => i.phoneNumbers);
+          const allIds = Array.isArray(bd.requestIds) && bd.requestIds.length > 0
+            ? bd.requestIds.join(', ') : String(requestId || '?');
+          step1.textContent = `✓ [1/3] Đã đăng ký YCBS: id=${allIds}${requestCode ? ' (' + requestCode + ')' : ''}`;
 
           // ── Bước 2: Poll duyệt (typeNumber=99 tự duyệt ngay) ──────────
           const step2 = addL(`⏳ [2/3] Chờ hệ thống duyệt YCBS id=${requestId}…`);
@@ -5120,7 +5126,9 @@
               const codeLabel = sd.requestCode || requestCode || `id=${requestId}`;
               if (sd.approved) {
                 approved = true;
-                bookedPhones = (sd.phoneNumbers || '').split(',').map(x => x.trim()).filter(Boolean);
+                // Ưu tiên allSubmittedPhones (tất cả số đã chọn), fallback sd.phoneNumbers
+                bookedPhones = allSubmittedPhones.length > 0 ? allSubmittedPhones
+                  : (sd.phoneNumbers || '').split(',').map(x => x.trim()).filter(Boolean);
                 step2.textContent = `✓ [2/3] YCBS ${codeLabel} đã duyệt — ${sd.statusLabel}`;
                 break;
               }
@@ -5130,7 +5138,7 @@
           if (!approved) {
             step2.textContent = `⚠ [2/3] YCBS ${requestCode} chưa tự duyệt sau ${MAX_POLL} lần (~${MAX_POLL*3}s) — tự duyệt sẽ hoàn tất trên SM portal`;
             step2.classList.add('is-error');
-            bookedPhones = items.flatMap(i => i.phoneNumbers);
+            bookedPhones = allSubmittedPhones;
           }
 
           // ── Bước 3: Reload danh sách SĐT + auto-select số vừa book ──────

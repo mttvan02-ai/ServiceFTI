@@ -161,90 +161,91 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         double debt = debtResp.path("data").path("totalMoney").asDouble(0);
         trace(log, "✓ Công nợ hiện tại: " + debt);
 
-        // ── Bước 3: POST booking-requests ───────────────────────────────────
+        // ── Bước 3: POST booking-requests — 1 call PER item (SM chỉ book 1 số/request) ──
         String bookUrl = SM_BASE + "/ivoice/api/booking-requests";
-        ObjectNode bookBody = MAPPER.createObjectNode();
-        bookBody.set("items", itemsNode);
-        bookBody.put("bookedBy", bookedBy);
-        bookBody.put("divisionCode", divisionCode);
-        bookBody.put("customerName", customerName);
-        bookBody.put("taxCode", taxCode);
-        bookBody.put("address", address);
-        bookBody.put("cityId", cityId);
-        bookBody.put("cityName", cityName);
-        bookBody.put("wardId", Long.parseLong(wardId));
-        bookBody.put("wardName", wardName);
-        bookBody.put("street", street);
-        bookBody.put("email", saleEmail);
-        bookBody.put("note", note);
-        bookBody.put("saleId", saleId);
-        bookBody.put("departmentId", departmentId);
-        bookBody.put("debt", debt);
-        // Sanitize items: bỏ "price" với số thường; BrandName (isVoiceBrandName=true) giữ nguyên price.
-        // BrandName payload captured live 2026-12-10: cần price, brandNameId, callDirections[].
-        if (itemsNode.isArray()) {
-            for (JsonNode item : itemsNode) {
-                if (item instanceof com.fasterxml.jackson.databind.node.ObjectNode) {
-                    com.fasterxml.jackson.databind.node.ObjectNode obj = (com.fasterxml.jackson.databind.node.ObjectNode) item;
-                    if (!obj.path("isVoiceBrandName").asBoolean(false)) {
-                        obj.remove("price");
-                    }
-                }
+        List<Long> allRequestIds = new ArrayList<>();
+        String firstRequestCode = "";
+        JsonNode lastBookData = MAPPER.nullNode();
+
+        for (int idx = 0; idx < itemsNode.size(); idx++) {
+            JsonNode rawItem = itemsNode.get(idx);
+            // Sanitize: bỏ "price" với số thường; BrandName giữ nguyên price, brandNameId, callDirections
+            com.fasterxml.jackson.databind.node.ObjectNode itemObj = rawItem.deepCopy();
+            if (!itemObj.path("isVoiceBrandName").asBoolean(false)) {
+                itemObj.remove("price");
             }
-        }
-        try {
-            trace(log, "booking body: " + MAPPER.writeValueAsString(bookBody));
-        } catch (Exception ignored) {}
-        trace(log, "POST " + bookUrl + " với " + allPhoneNumbers.size() + " số");
-        JsonNode bookResp = postJson(client, smToken, bookUrl, bookBody, log);
-        boolean bookSuccess = bookResp.path("success").asBoolean(true);
-        JsonNode bookData = bookResp.path("data");
-        // API có thể trả id ở nhiều field khác nhau tùy version
-        long requestId = bookData.path("id").asLong(
-                bookData.path("requestId").asLong(
-                bookData.path("bookingId").asLong(
-                bookData.path("bookingRequestId").asLong(0))));
-        // Nếu data là array thì lấy phần tử đầu tiên
-        if (requestId == 0 && bookData.isArray() && bookData.size() > 0) {
-            requestId = bookData.get(0).path("id").asLong(bookData.get(0).path("requestId").asLong(0));
-        }
-        String requestCode = bookData.path("requestCode").asText(
-                bookData.path("code").asText(
-                bookResp.path("message").asText("")));
-        trace(log, "booking response: success=" + bookSuccess + " requestId=" + requestId
-                + " requestCode=" + requestCode + " data=" + bookData);
 
-        if (!bookSuccess) {
-            String apiMsg = bookResp.path("message").asText(bookData.path("message").asText(""));
-            String errDetail = apiMsg.isBlank() ? bookResp.toString() : apiMsg;
-            throw new GeneratorException("Tạo booking thất bại: " + errDetail);
-        }
-        // Booking thành công dù requestId=0 (API staging đôi khi không trả id)
-        if (requestId == 0) {
-            trace(log, "⚠ requestId=0 — booking có thể thành công nhưng API không trả id, bỏ qua bước submit");
-        }
-        trace(log, "✓ Tạo YCBS thành công: " + requestCode + " (id=" + requestId + ")");
+            ObjectNode bookBody = MAPPER.createObjectNode();
+            ArrayNode singleItem = bookBody.putArray("items");
+            singleItem.add(itemObj);
+            bookBody.put("bookedBy", bookedBy);
+            bookBody.put("divisionCode", divisionCode);
+            bookBody.put("customerName", customerName);
+            bookBody.put("taxCode", taxCode);
+            bookBody.put("address", address);
+            bookBody.put("cityId", cityId);
+            bookBody.put("cityName", cityName);
+            bookBody.put("wardId", Long.parseLong(wardId));
+            bookBody.put("wardName", wardName);
+            bookBody.put("street", street);
+            bookBody.put("email", saleEmail);
+            bookBody.put("note", note);
+            bookBody.put("saleId", saleId);
+            bookBody.put("departmentId", departmentId);
+            bookBody.put("debt", debt);
 
-        // ── Bước 4: submit (chỉ nếu có requestId) ──────────────────────────
+            String itemPhone = itemObj.path("phoneNumbers").isArray() && itemObj.path("phoneNumbers").size() > 0
+                    ? itemObj.path("phoneNumbers").get(0).asText("?") : "?";
+            trace(log, "POST " + bookUrl + " [" + (idx+1) + "/" + itemsNode.size() + "] số=" + itemPhone);
+            JsonNode bookResp = postJson(client, smToken, bookUrl, bookBody, log);
+            boolean bookSuccess = bookResp.path("success").asBoolean(true);
+            JsonNode bookData = bookResp.path("data");
+            lastBookData = bookData;
+
+            if (!bookSuccess) {
+                String apiMsg = bookResp.path("message").asText(bookData.path("message").asText(""));
+                String errDetail = apiMsg.isBlank() ? bookResp.toString() : apiMsg;
+                trace(log, "✗ Booking thất bại cho " + itemPhone + ": " + errDetail);
+                continue;
+            }
+
+            // Extract requestId — handle object hoặc array
+            long requestId = extractId(bookData);
+            String requestCode = extractCode(bookData, bookResp);
+            if (idx == 0) firstRequestCode = requestCode;
+            if (requestId > 0) allRequestIds.add(requestId);
+            trace(log, "✓ Booking " + itemPhone + " → requestId=" + requestId + " " + requestCode);
+        }
+
+        long requestId = allRequestIds.isEmpty() ? 0 : allRequestIds.get(0);
+        String requestCode = firstRequestCode;
+        trace(log, "✓ Tạo YCBS thành công: ids=" + allRequestIds + " phones=" + allPhoneNumbers);
+
+        if (allRequestIds.isEmpty()) {
+            trace(log, "⚠ Không có requestId nào — kiểm tra SM portal để xác nhận YCBS");
+        }
+
+        // ── Bước 4: submit TẤT CẢ requestIds cùng lúc ──────────────────────
         JsonNode submitResp = null;
-        if (requestId != 0) {
+        if (!allRequestIds.isEmpty()) {
             String submitUrl = SM_BASE + "/ivoice/api/booking-requests/submit";
             ObjectNode submitBody = MAPPER.createObjectNode();
-            ArrayNode requestIds2 = submitBody.putArray("requestIds");
-            requestIds2.add(requestId);
-            trace(log, "POST " + submitUrl + " requestId=" + requestId);
+            ArrayNode requestIdsNode = submitBody.putArray("requestIds");
+            allRequestIds.forEach(requestIdsNode::add);
+            trace(log, "POST " + submitUrl + " requestIds=" + allRequestIds);
             submitResp = postJson(client, smToken, submitUrl, submitBody, log);
             trace(log, "✓ Submit thành công: " + submitResp.path("data"));
         } else {
-            trace(log, "⚠ Bỏ qua submit vì requestId=0 — kiểm tra SM portal để xác nhận YCBS");
+            trace(log, "⚠ Bỏ qua submit vì không có requestId — kiểm tra SM portal để xác nhận YCBS");
         }
 
         return GenerationResult.builder(type())
                 .put("requestId", requestId)
+                .put("requestIds", allRequestIds)
                 .put("requestCode", requestCode)
                 .put("phoneNumbers", allPhoneNumbers)
                 .put("debt", debt)
-                .put("bookResponse", bookData)
+                .put("bookResponse", lastBookData)
                 .put("submitResponse", submitResp != null ? submitResp.path("data") : null)
                 .log(log)
                 .durationMs(System.currentTimeMillis() - t0)
@@ -310,6 +311,17 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         if (json == null || json.isBlank()) return null;
         try { return MAPPER.readTree(json); }
         catch (Exception ignored) { return null; }
+    }
+
+    private long extractId(JsonNode data) {
+        if (data.isArray() && data.size() > 0) data = data.get(0);
+        return data.path("id").asLong(data.path("requestId").asLong(
+                data.path("bookingId").asLong(data.path("bookingRequestId").asLong(0))));
+    }
+
+    private String extractCode(JsonNode data, JsonNode root) {
+        if (data.isArray() && data.size() > 0) data = data.get(0);
+        return data.path("requestCode").asText(data.path("code").asText(root.path("message").asText("")));
     }
 
     private void trace(List<String> log, String line) {
