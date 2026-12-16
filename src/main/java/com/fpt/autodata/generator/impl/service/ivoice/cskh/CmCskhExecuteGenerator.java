@@ -86,8 +86,8 @@ public class CmCskhExecuteGenerator implements Generator {
         int paymentTerm = Params.optInt(p, "paymentTerm", 0);
         int limitCreditDay = Params.optInt(p, "limitCreditDay", 30);
         int isReconciliation = Params.optInt(p, "isReconciliation", 0);
-        String cusAcceptanceDate = Params.optString(p, "cusAcceptanceDate",
-                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")));
+        String cusAcceptanceDate = Params.optString(p, "cusAcceptanceDate", // màn new-CM: ngày hôm nay, giờ 00:00:00
+                LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'00:00:00")));
 
         long t0 = System.currentTimeMillis();
         List<String> log = new ArrayList<>();
@@ -162,28 +162,18 @@ public class CmCskhExecuteGenerator implements Generator {
         // update-status, throw ngay, để record KHÔNG bị khóa ở trạng thái lệch
         // "status=4 nhưng chưa sync DEM" (còn duyệt DEM tay trên new-CM được).
         if (!contractFinalized) {
-            // Step A: check-registration(newStatus:4) — precondition của DEM flow
-            if (transactionId != null && !transactionId.isBlank()) {
-                String checkUrl = baseUrl + "/registrations/check-registration?transactionId=" + transactionId + "&newStatus=" + STATUS_HOAN_THANH;
-                trace(log, "GET " + checkUrl);
-                try {
-                    JsonNode checkResp = getJson(client, checkUrl, cmToken, log);
-                    if (checkResp != null && checkResp.path("data").path("isError").asBoolean(false)) {
-                        trace(log, "check-registration cảnh báo: " + checkResp.path("data").path("message").asText());
-                    }
-                } catch (GeneratorException e) {
-                    trace(log, "check-registration lỗi (bỏ qua): " + shortMsg(e));
-                }
-            }
-
             // Step B: create-contract (sinh phụ lục + đồng bộ DEM về BMS)
             Map<String, Object> createBody = new LinkedHashMap<>();
             createBody.put("cmrTransactionId", crTransactionId);
             createBody.put("noteOfApprover", noteOfApprover);
-            if (paymentTerm > 0) createBody.put("paymentTerm", paymentTerm);
+            // Màn new-CM gửi paymentTerm = kỳ thanh toán của YC (registration.paymentTerm) → không truyền thì lấy theo YC.
+            int pt = paymentTerm > 0 ? paymentTerm : reg.path("paymentTerm").asInt(0);
+            if (pt > 0) createBody.put("paymentTerm", pt);
             createBody.put("limitCreditDay", limitCreditDay);
             createBody.put("isReconciliation", isReconciliation);
             createBody.put("cusAcceptanceDate", cusAcceptanceDate);
+            createBody.put("subContractHardCopyNo", ""); // màn new-CM gửi 2 trường rỗng này (cURL thật 2026-12-11)
+            createBody.put("contractHardCopyNo", "");
             String createUrl = baseUrl + "/registrations/create-contract";
             trace(log, "POST " + createUrl + " cmrTransactionId=" + crTransactionId
                     + " paymentTerm=" + (paymentTerm > 0 ? paymentTerm : "null")
@@ -223,7 +213,49 @@ public class CmCskhExecuteGenerator implements Generator {
             trace(log, "HĐ đã finalize (subContractNo=" + subContractNo + ") — bỏ qua create-contract");
         }
 
-        // Step C: update status = 4 (Hoàn thành) — chỉ tới đây khi ĐÃ finalize (có phụ lục).
+        // Step A (SAU create-contract, đúng thứ tự màn new-CM — cURL thật 2026-12-11):
+        // check-registration(newStatus:4) trả "Thông tin triển khai đã được tạo (Số lượng a/b)".
+        // CM tạo thông tin triển khai từng địa chỉ bất đồng bộ; bấm Hoàn thành khi mới a<b thì các địa chỉ
+        // chưa tạo bị BMS tách sang YC "thêm phụ lục" (CMR2616225: 5 địa chỉ → HĐ chỉ còn 1). → chờ đủ b/b.
+        // ⚠ Màn new-CM truyền transactionId = cmrTransactionId (crTransactionId), KHÔNG phải registration.transactionId.
+        {
+            String checkUrl = baseUrl + "/registrations/check-registration?transactionId=" + crTransactionId + "&newStatus=" + STATUS_HOAN_THANH;
+            java.util.regex.Pattern cnt = java.util.regex.Pattern.compile("(\\d+)\\s*/\\s*(\\d+)");
+            String lastMsg = null;
+            boolean ready = false;
+            for (int i = 0; i < 40 && !ready; i++) { // tối đa ~120s
+                if (i > 0) { try { Thread.sleep(3000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; } }
+                try {
+                    JsonNode cr = getJson(client, checkUrl, cmToken, log);
+                    JsonNode cd = cr != null ? cr.path("data") : null;
+                    lastMsg = cd != null ? cd.path("message").asText("") : "";
+                    boolean err = cd != null && cd.path("isError").asBoolean(false);
+                    java.util.regex.Matcher m = cnt.matcher(lastMsg);
+                    boolean full = !m.find() || m.group(1).equals(m.group(2));
+                    // Điều kiện 2 (giống màn new-CM "load một lúc" sau bước 1): mọi địa chỉ trong chi tiết YC đã có mã triển khai.
+                    int total = 0, withCode = 0;
+                    if (!err && full) {
+                        JsonNode dd = getJson(client, detailUrl, cmToken, log);
+                        for (JsonNode dep : dd != null ? dd.path("data").path("deployments") : MAPPER.createArrayNode()) {
+                            total++;
+                            if (!dep.path("deploymentCode").asText("").isBlank()) withCode++;
+                        }
+                        if (withCode < total) lastMsg = lastMsg + " · mã triển khai " + withCode + "/" + total;
+                    }
+                    ready = !err && full && withCode == total;
+                    if (i == 0 || ready) trace(log, "check-registration: " + lastMsg + (total > 0 ? " · mã triển khai " + withCode + "/" + total : ""));
+                } catch (GeneratorException e) {
+                    lastMsg = shortMsg(e);
+                }
+            }
+            if (!ready) {
+                throw new GeneratorException("new-CM chưa tạo đủ thông tin triển khai cho " + regCode + " (" + lastMsg
+                        + "). ĐÃ DỪNG — CHƯA bấm Hoàn thành để không bị tách địa chỉ sang phụ lục khác. "
+                        + "→ Chờ thêm rồi bấm \"↻ Tiếp tục\", hoặc vào new-CM hoàn thành tay.");
+            }
+        }
+
+        // Step C: update status = 4 (Hoàn thành) — chỉ tới đây khi ĐÃ finalize (có phụ lục) + đủ thông tin triển khai.
         Map<String, Object> updateBody = new LinkedHashMap<>();
         updateBody.put("status", STATUS_HOAN_THANH);
         updateBody.put("cmrTransactionId", crTransactionId);
@@ -263,6 +295,7 @@ public class CmCskhExecuteGenerator implements Generator {
                 "curl", "-s", "-m", String.valueOf(TIMEOUT_SECONDS),
                 "--noproxy", "*",
                 "-H", "Accept: application/json, text/plain, */*",
+                "-H", "Accept-Language: vi",
                 "-H", "Authorization: Bearer " + token,
                 url
             );
@@ -305,6 +338,7 @@ public class CmCskhExecuteGenerator implements Generator {
                 "--noproxy", "*",
                 "-X", method,
                 "-H", "Accept: application/json, text/plain, */*",
+                "-H", "Accept-Language: vi",
                 "-H", "Authorization: Bearer " + token,
                 "-H", "Content-Type: application/json",
                 "-d", body,

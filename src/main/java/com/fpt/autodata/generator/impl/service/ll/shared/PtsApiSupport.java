@@ -36,7 +36,13 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class PtsApiSupport {
 
-    public static final String BASE = "https://ptracking-stag.fpt.net/pts"; // 2026-12-10: staging đã có cert DigiCert *.fpt.net, HTTP bị 302 redirect → HTTPS nên phải dùng HTTPS trực tiếp
+    // 2026-12-10 (VanMTT3): staging có cert DigiCert *.fpt.net, HTTP bị 302 → HTTPS nên ưu tiên HTTPS.
+    // 2026-12-11 (DATDGD): từ mạng khác, cùng host lại trả cert TỰ KÝ ("Default Company Ltd") → JVM báo
+    // PKIX path building failed; khi đó HTTP vẫn đăng nhập được. → thử HTTPS trước, lỗi chứng chỉ thì tự
+    // chuyển sang HTTP (nhớ cho các lần gọi sau), không tắt kiểm tra chứng chỉ.
+    public static final String BASE = "https://ptracking-stag.fpt.net/pts";
+    public static final String BASE_HTTP = "http://ptracking-stag.fpt.net/pts";
+    private volatile String base = BASE;
     public static final com.fasterxml.jackson.databind.ObjectMapper MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private final Duration timeout;
@@ -54,14 +60,35 @@ public class PtsApiSupport {
         });
     }
 
+    private static boolean isCertError(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof javax.net.ssl.SSLException) return true;
+            String m = String.valueOf(t.getMessage());
+            if (m.contains("PKIX") || m.contains("certificate_unknown")) return true;
+        }
+        return false;
+    }
+
     /** Đăng nhập (hoặc tái dùng session đã cache) cho 1 tài khoản PTS — trả về chuỗi Cookie để gọi tiếp. */
     public String login(String username) {
         String cached = sessions.get(username);
         if (cached != null) return cached;
         try {
+            return doLogin(username);
+        } catch (GeneratorException e) {
+            if (base.equals(BASE) && isCertError(e)) {
+                base = BASE_HTTP; // xem ghi chú ở BASE
+                return doLogin(username);
+            }
+            throw e;
+        }
+    }
+
+    private String doLogin(String username) {
+        try {
             HttpClient client = clientBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER).build();
-            HttpRequest req = HttpRequest.newBuilder(URI.create(BASE + "/RunToRice/SignInToRice?username=" + username))
+            HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/RunToRice/SignInToRice?username=" + username))
                 .timeout(timeout).header("User-Agent", "Mozilla/5.0").GET().build();
             HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
             if (resp.statusCode() != 302 && resp.statusCode() != 200) {
@@ -93,7 +120,7 @@ public class PtsApiSupport {
     public Result call(String method, String path, String cookieHeader, Object body) {
         String p = path.startsWith("/") ? path.substring(1) : path;
         if (p.contains("..") || p.startsWith("http")) throw new GeneratorException("Path PTS không hợp lệ: " + path);
-        String url = BASE + "/" + p;
+        String url = base + "/" + p;
         try {
             HttpClient client = clientBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -123,7 +150,7 @@ public class PtsApiSupport {
 
     /** POST multipart 1 file (field "FileRequest") — vd ảnh phương án thi công khi cập nhật kết quả. */
     public Result uploadFile(String path, String cookieHeader, String fileName, String contentType, byte[] bytes) {
-        String url = BASE + "/" + (path.startsWith("/") ? path.substring(1) : path);
+        String url = base + "/" + (path.startsWith("/") ? path.substring(1) : path);
         String boundary = "----AutoDataPTS" + UUID.randomUUID();
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();

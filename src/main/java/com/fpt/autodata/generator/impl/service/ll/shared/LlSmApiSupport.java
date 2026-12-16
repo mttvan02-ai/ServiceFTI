@@ -22,6 +22,8 @@ import java.time.Duration;
 public class LlSmApiSupport {
 
     public static final String BASE = "https://ftisapi-stag.fpt.net/sm/v2/ll/api/v1";
+    /** BMO (Đối tác Offnet) — cùng SM token, khác base. */
+    public static final String BMO_BASE = "https://ftisapi-stag.fpt.net/sm/v2/bmo/api/v1";
     public static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final Duration timeout;
@@ -32,9 +34,13 @@ public class LlSmApiSupport {
 
     /** path tương đối, vd "lookups/regions" hoặc "registrations/by-work-id/123/integrated-info". */
     public Result call(String method, String path, String token, Object body) {
+        return call(BASE, method, path, token, body);
+    }
+
+    public Result call(String base, String method, String path, String token, Object body) {
         String p = path.startsWith("/") ? path.substring(1) : path;
         if (p.contains("..") || p.startsWith("http")) throw new GeneratorException("Path LL không hợp lệ: " + path);
-        String url = BASE + "/" + p;
+        String url = base + "/" + p;
         try {
             HttpRequest.Builder rb = HttpRequest.newBuilder(URI.create(url))
                 .timeout(timeout)
@@ -42,7 +48,8 @@ public class LlSmApiSupport {
                 .header("Authorization", "Bearer " + token);
             if ("POST".equals(method) || "PUT".equals(method)) {
                 rb.header("Content-Type", "application/json")
-                  .method(method, HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)));
+                  .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                      : HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body)));
             } else {
                 rb.GET();
             }
@@ -62,7 +69,11 @@ public class LlSmApiSupport {
 
     /** POST multipart 1 file (vd ảnh phương án thi công: field "File"). */
     public Result uploadFile(String path, String token, String field, String fileName, String contentType, byte[] bytes) {
-        String url = BASE + "/" + (path.startsWith("/") ? path.substring(1) : path);
+        return uploadFile(BASE, path, token, field, fileName, contentType, bytes);
+    }
+
+    public Result uploadFile(String base, String path, String token, String field, String fileName, String contentType, byte[] bytes) {
+        String url = base + "/" + (path.startsWith("/") ? path.substring(1) : path);
         String boundary = "----AutoDataLL" + java.util.UUID.randomUUID();
         try {
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
