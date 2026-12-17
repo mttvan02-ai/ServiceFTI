@@ -5765,7 +5765,7 @@
     // Đầu số 1800
     let phoneSection1800LabelEl = UI.h('span', { class: 'lbl' }, 'Đầu số 1800');
     let available1800Phones = [];
-    let selected1800Phone = null; // { phoneNumber, subcriberCharge, bookingRequestId }
+    let selected1800Phones = []; // array of { phoneNumber, subcriberCharge, bookingRequestId }
     let book1800AvailPhones = []; // phones from sm-search-phone for YCBS booking
     let book1800ShowBn = false; // set khi load — true chỉ với Điện thoại cố định (value='phone')
     const book1800SelectedPhones = new Map(); // key=phoneNumber, value=item for sm-book-phone
@@ -5777,6 +5777,7 @@
     let book1800PageSize = 25;
     const book1800SectionLabel = UI.h('span', null, 'Đặt chỗ số 1800 (YCBS)');
     const book1800Status = UI.h('div', { class: 'gen-log', style: 'margin-top:4px;' });
+    const book1800ApprovedBody = UI.h('div', { style: 'display:none' });
     const book1800PhoneListBody = UI.h('div', {});
     const book1800PaginationBar = UI.h('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:12px;' });
     let book1800PrefixDebounce = null;
@@ -5802,26 +5803,96 @@
         return;
       }
       available1800Phones.forEach((row) => {
-        const radio = UI.h('input', { type: 'radio', name: 'phone1800pick' });
-        if (selected1800Phone && selected1800Phone.phoneNumber === row.phoneNumber) radio.checked = true;
-        radio.addEventListener('change', () => {
-          selected1800Phone = { phoneNumber: row.phoneNumber, subcriberCharge: row.subcriberCharge || 0, bookingRequestId: row.bookingRequestId || 0 };
+        const isChecked = selected1800Phones.some(p => p.phoneNumber === row.phoneNumber);
+        const cb = UI.h('input', { type: 'checkbox', checked: isChecked });
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            if (!selected1800Phones.some(p => p.phoneNumber === row.phoneNumber))
+              selected1800Phones.push({ phoneNumber: row.phoneNumber, subcriberCharge: row.subcriberCharge || 0, bookingRequestId: row.bookingRequestId || 0 });
+          } else {
+            selected1800Phones = selected1800Phones.filter(p => p.phoneNumber !== row.phoneNumber);
+          }
         });
         const priceText = row.subcriberCharge != null
           ? `${Number(row.subcriberCharge).toLocaleString('vi-VN')}đ/tháng` : '';
         phone1800ListBody.appendChild(UI.h('label', {
           class: 'd-flex align-items-center gap-2', style: 'padding: 3px 0; cursor: pointer;',
-        }, radio,
+        }, cb,
           UI.h('span', { class: 'mono' }, row.phoneNumber || '(?)'),
           UI.h('span', { class: 'hint' }, priceText)));
       });
-      // Auto-select đầu tiên
-      if (!selected1800Phone && available1800Phones.length > 0) {
-        const first = available1800Phones[0];
-        selected1800Phone = { phoneNumber: first.phoneNumber, subcriberCharge: first.subcriberCharge || 0, bookingRequestId: first.bookingRequestId || 0 };
-        const firstRadio = phone1800ListBody.querySelector('input[type=radio]');
-        if (firstRadio) firstRadio.checked = true;
+      // Mặc định tick tất cả nếu chưa có lựa chọn
+      if (selected1800Phones.length === 0 && available1800Phones.length > 0) {
+        selected1800Phones = available1800Phones.map(r => ({ phoneNumber: r.phoneNumber, subcriberCharge: r.subcriberCharge || 0, bookingRequestId: r.bookingRequestId || 0 }));
+        [...phone1800ListBody.querySelectorAll('input[type=checkbox]')].forEach(c => { c.checked = true; });
       }
+    }
+
+    function renderBook1800ApprovedList(phones) {
+      book1800ApprovedBody.innerHTML = '';
+      if (!phones || phones.length === 0) {
+        book1800ApprovedBody.style.display = 'none';
+        return;
+      }
+      book1800ApprovedBody.style.display = '';
+      const svcLabel = currentServiceMeta()?.label || '1800';
+
+      const reloadBtn = UI.h('button', {
+        type: 'button', class: 'btn-secondary',
+        style: 'padding:3px 10px;font-size:11px;width:auto;',
+        onclick: async () => {
+          const saleEmail = currentSaleEmail();
+          const taxId = taxIdInput.value.trim();
+          if (!saleEmail || !taxId) { UI.toast('error', 'Cần Sale + MST để tải lại'); return; }
+          reloadBtn.disabled = true;
+          reloadBtn.textContent = '⏳ Đang tải…';
+          try {
+            const { token: smToken } = await getCachedOrFreshSmToken(saleEmail);
+            const svcMeta = currentServiceMeta();
+            const resp = await api.generate('voice1800.get-phone-booked', {
+              smToken, taxId, locationId: locationSelect.value,
+              serviceType: svcMeta?.serviceType || '2',
+            });
+            const fresh = (resp.result.data.phones || []).map(r => r.phoneNumber).filter(Boolean);
+            available1800Phones = resp.result.data.phones || [];
+            selected1800Phones = [];
+            renderPhone1800List();
+            renderBook1800ApprovedList(fresh.length ? fresh : phones);
+          } catch (err) {
+            UI.toast('error', 'Tải lại lỗi: ' + (err.message || err));
+            reloadBtn.disabled = false;
+            reloadBtn.textContent = 'Tải lại từ SM';
+          }
+        },
+      }, 'Tải lại từ SM');
+
+      book1800ApprovedBody.appendChild(UI.h('div', {
+        class: 'll-panel-title',
+        style: 'margin-top:8px;display:flex;align-items:center;justify-content:space-between;',
+      },
+        UI.h('span', null, `ĐẦU SỐ ${svcLabel} ĐÃ BOOK — đã tự chọn, tạo YCHD bên dưới`),
+        reloadBtn));
+
+      phones.forEach((pn) => {
+        const row = available1800Phones.find(r => r.phoneNumber === pn);
+        const isChecked = selected1800Phones.some(p => p.phoneNumber === pn);
+        const cb = UI.h('input', { type: 'checkbox', checked: isChecked });
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            if (!selected1800Phones.some(p => p.phoneNumber === pn))
+              selected1800Phones.push({ phoneNumber: pn, subcriberCharge: row?.subcriberCharge || 0, bookingRequestId: row?.bookingRequestId || lastBook1800RequestId || 0 });
+          } else {
+            selected1800Phones = selected1800Phones.filter(p => p.phoneNumber !== pn);
+          }
+        });
+        const priceText = row?.subcriberCharge != null
+          ? `${Number(row.subcriberCharge).toLocaleString('vi-VN')}đ/tháng` : '0đ/tháng';
+        book1800ApprovedBody.appendChild(UI.h('label', {
+          style: 'display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer;',
+        }, cb,
+          UI.h('span', { style: 'font-family:monospace;font-size:13px;font-weight:600;' }, pn),
+          UI.h('span', { class: 'hint', style: 'font-size:11px;' }, priceText)));
+      });
     }
 
     const loadPhone1800Button = UI.h('button', {
@@ -5842,7 +5913,7 @@
             serviceType: svcMeta?.serviceType || '2',
           });
           available1800Phones = resp.result.data.phones || [];
-          selected1800Phone = null;
+          selected1800Phones = [];
           renderPhone1800List();
           phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcMeta?.label || '1800'} khả dụng`;
         } catch (err) {
@@ -5855,7 +5926,7 @@
     }, 'Tải đầu số 1800'); // label updated by renderBodyForType via loadPhone1800Button.textContent
     locationSelect.addEventListener('change', () => {
       available1800Phones = [];
-      selected1800Phone = null;
+      selected1800Phones = [];
       phone1800ListBody.innerHTML = '';
       phone1800ListBody.appendChild(UI.h('p', { class: 'gen-signature', style: 'color: var(--ink-300); margin: 0;' },
         'Đã đổi vùng miền — bấm "Tải đầu số" lại.'));
@@ -5864,6 +5935,7 @@
       book1800Page = 1; book1800Total = 0; book1800TotalPages = 1;
       renderBook1800PhoneList();
       book1800PaginationBar.innerHTML = '';
+      book1800ApprovedBody.innerHTML = ''; book1800ApprovedBody.style.display = 'none';
     });
 
     function renderBook1800PhoneList() {
@@ -6094,7 +6166,7 @@
             divisionCode: smDivCodeInput.value.trim() || 'FTIDCSMN',
           });
           const bd = bookResp.result.data;
-          const requestId = bd.requestId || 0;
+          const requestId = bd.requestId || (Array.isArray(bd.requestIds) && bd.requestIds[0]) || 0;
           const requestCode = bd.requestCode || '';
           lastBook1800RequestId = requestId;
           lastBook1800RequestCode = requestCode;
@@ -6105,23 +6177,40 @@
           let approved = false;
           let bookedPhones = items.flatMap(i => i.phoneNumbers);
 
-          // Thử tự duyệt bằng tài khoản GĐ SM trước khi poll
+          // Thử tự duyệt TẤT CẢ YCBS (1 phone = 1 YCBS = 1 approval row)
           const bgdAccountVal = bgdApprover1800Input.value.trim();
-          if (requestId > 0 && bgdAccountVal) {
+          const allBookRequestIds = (Array.isArray(bd.requestIds) && bd.requestIds.length > 0)
+            ? bd.requestIds : (requestId > 0 ? [requestId] : []);
+          if (allBookRequestIds.length > 0 && bgdAccountVal) {
             try {
-              step2.textContent = `⏳ [2/3] Lấy SM token GĐ (${bgdAccountVal}) để duyệt YCBS…`;
+              step2.textContent = `⏳ [2/3] Lấy SM token GĐ (${bgdAccountVal}) để duyệt ${allBookRequestIds.length} YCBS…`;
               const bgdLoginEmail = toLoginEmail(bgdAccountVal);
               const { token: bgdSmToken } = await getCachedOrFreshSmToken(bgdLoginEmail);
-              step2.textContent = `⏳ [2/3] Gửi yêu cầu duyệt YCBS id=${requestId}…`;
-              const approveResp = await api.generate('ivoice.sm-approve-booking', {
-                smToken: bgdSmToken, requestId, requestCode,
-              });
-              const ad = approveResp.result.data;
-              if (ad.approved) {
+              let approvedCount = 0;
+              for (const rId of allBookRequestIds) {
+                try {
+                  step2.textContent = `⏳ [2/3] Duyệt YCBS id=${rId} (${approvedCount + 1}/${allBookRequestIds.length})…`;
+                  const approveResp = await api.generate('ivoice.sm-approve-booking', {
+                    smToken: bgdSmToken, requestId: rId,
+                    requestCode: rId === requestId ? requestCode : '',
+                  });
+                  const ad = approveResp.result.data;
+                  if (ad.approved) {
+                    approvedCount++;
+                    if (ad.phoneNumbers) {
+                      const pns = String(ad.phoneNumbers).split(',').map(s => s.trim()).filter(Boolean);
+                      if (pns.length) bookedPhones = [...new Set([...bookedPhones, ...pns])];
+                    }
+                  }
+                } catch (_eId) {
+                  step2.textContent = `⚠ [2/3] Duyệt id=${rId} lỗi — tiếp tục…`;
+                }
+              }
+              if (approvedCount > 0) {
                 approved = true;
-                step2.textContent = `✓ [2/3] YCBS id=${requestId} đã duyệt qua GĐ SM (${bgdAccountVal})`;
+                step2.textContent = `✓ [2/3] Đã duyệt ${approvedCount}/${allBookRequestIds.length} YCBS qua GĐ SM (${bgdAccountVal})`;
               } else {
-                step2.textContent = `⚠ [2/3] GĐ SM gửi request nhưng YCBS chưa approved — thử endpoint khác hoặc poll…`;
+                step2.textContent = `⚠ [2/3] Gửi approve nhưng YCBS chưa cập nhật — poll thêm…`;
               }
             } catch (apvErr) {
               step2.textContent = `⚠ [2/3] Tự duyệt lỗi (${apvErr.message || apvErr}) — chuyển sang poll…`;
@@ -6172,8 +6261,9 @@
                           available1800Phones.push({ phoneNumber: pn, subcriberCharge: 0, bookingRequestId: requestId });
                         }
                       });
-                      selected1800Phone = null; renderPhone1800List();
-                      phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcLabel} — chọn 1 số bên dưới`;
+                      selected1800Phones = []; renderPhone1800List();
+                      renderBook1800ApprovedList(bookedPhones);
+                      phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcLabel} — tick số bên dưới`;
                       UI.toast('success', `YCBS đã duyệt — ${bookedPhones.join(', ')}`);
                     } else {
                       recheckBtn.textContent = `Kiểm tra lại (${sd.statusLabel || 'Chưa duyệt'})`;
@@ -6192,18 +6282,46 @@
             }
           }
 
-          // Inject vào available1800Phones kèm bookingRequestId để generator link vào SM
-          addL(`✓ [3/3] Số đặt chỗ: ${bookedPhones.join(', ')} — đã thêm vào ô chọn đầu số bên dưới`);
-          bookedPhones.forEach(pn => {
-            if (!available1800Phones.find(r => r.phoneNumber === pn)) {
-              const priceFromSearch = [...book1800SelectedPhones.values()]
-                .find(it => it.phoneNumbers && it.phoneNumbers[0] === pn)?.price || 0;
-              available1800Phones.push({ phoneNumber: pn, subcriberCharge: priceFromSearch, bookingRequestId: requestId });
-            }
-          });
-          selected1800Phone = null;
-          renderPhone1800List();
-          phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcLabel} — chọn 1 số bên dưới`;
+          // Bước 3: reload từ SM để lấy phone data đúng (kèm bookingRequestId chính xác)
+          const step3 = addL(`⏳ [3/3] Tải đầu số đã book từ SM…`);
+          try {
+            const { token: smTok3 } = await getCachedOrFreshSmToken(saleEmail);
+            const svcMeta3 = currentServiceMeta();
+            const pbResp = await api.generate('voice1800.get-phone-booked', {
+              smToken: smTok3,
+              taxId: taxIdInput.value.trim(),
+              locationId: locationSelect.value,
+              serviceType: svcMeta3?.serviceType || '2',
+            });
+            const freshPhones = pbResp.result.data.phones || [];
+            freshPhones.forEach(ph => {
+              const idx = available1800Phones.findIndex(r => r.phoneNumber === ph.phoneNumber);
+              if (idx >= 0) available1800Phones[idx] = ph; else available1800Phones.push(ph);
+            });
+            // Thêm phones vừa book chưa sync vào SM
+            bookedPhones.forEach(pn => {
+              if (!available1800Phones.find(r => r.phoneNumber === pn))
+                available1800Phones.push({ phoneNumber: pn, subcriberCharge: 0, bookingRequestId: requestId });
+            });
+            if (freshPhones.length) bookedPhones = [...new Set([...freshPhones.map(p => p.phoneNumber), ...bookedPhones])];
+            selected1800Phones = [];
+            renderPhone1800List();
+            renderBook1800ApprovedList(bookedPhones);
+            step3.textContent = `✓ [3/3] Số đã book: ${bookedPhones.join(', ')} — tick số bên dưới để tạo YCHD`;
+          } catch (_err3) {
+            bookedPhones.forEach(pn => {
+              if (!available1800Phones.find(r => r.phoneNumber === pn)) {
+                const priceFromSearch = [...book1800SelectedPhones.values()]
+                  .find(it => it.phoneNumbers && it.phoneNumbers[0] === pn)?.price || 0;
+                available1800Phones.push({ phoneNumber: pn, subcriberCharge: priceFromSearch, bookingRequestId: requestId });
+              }
+            });
+            selected1800Phones = [];
+            renderPhone1800List();
+            renderBook1800ApprovedList(bookedPhones);
+            step3.textContent = `✓ [3/3] Số đặt chỗ: ${bookedPhones.join(', ')} — đã thêm vào ô chọn đầu số bên dưới`;
+          }
+          phone1800Status.textContent = `✓ ${available1800Phones.length} số ${svcLabel} — tick số bên dưới`;
           if (approved) UI.toast('success', `Đặt chỗ ${svcLabel} ✓ — ${bookedPhones.join(', ')}`);
         } catch (err) {
           step1.textContent = '✗ Đặt chỗ thất bại: ' + (err.message || err);
@@ -6412,8 +6530,8 @@
           addLine1800().textContent = '✗ Chưa chọn Phường/Xã triển khai — tải danh sách rồi chọn';
           return;
         }
-        if (!selected1800Phone) {
-          addLine1800().textContent = `✗ Chưa chọn đầu số ${currentServiceMeta()?.label || '1800'} — bấm "Tải đầu số" rồi chọn 1 số`;
+        if (selected1800Phones.length === 0) {
+          addLine1800().textContent = `✗ Chưa chọn đầu số ${currentServiceMeta()?.label || '1800'} — bấm "Tải đầu số" rồi tick ít nhất 1 số`;
           return;
         }
         submit1800Button.disabled = true;
@@ -6431,14 +6549,12 @@
           const svcMeta = currentServiceMeta();
           const svcLabel = svcMeta?.label || '1800';
           const svcType  = svcMeta?.serviceType || '2';
-          const insertLine = addLine1800();
-          insertLine.textContent = `⏳ Tạo YCHD ${svcLabel} cho ${opportunityId} (registrationId=${registrationId})…`;
           const deployDateVal = (() => {
             const d = deployDateInput.value.trim();
             const m = d.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
             return m ? `${m[3]}-${m[1]}-${m[2]}` : d;
           })();
-          const resp = await api.generate('voice1800.insert-registration', {
+          const commonParams1800 = {
             bmsToken, smToken, serviceType: parseInt(svcType, 10),
             opportunityId, registrationId, taxId, serviceId,
             saleName: saleInput.value.trim(),
@@ -6462,15 +6578,28 @@
             voiceDirectionOpen: voiceDir1800.value.trim(),
             maxCall: parseInt(maxCall1800.value, 10) || 4,
             maxValue: parseInt(maxValue1800.value, 10) || 2000000,
-            selectedPhoneNumber: selected1800Phone.phoneNumber,
-            selectedPhoneCharge: selected1800Phone.subcriberCharge,
-            bookingRequestId: selected1800Phone.bookingRequestId || lastBook1800RequestId || 0,
-          });
-          const d = resp.result.data;
-          insertLine.textContent = `✓ YCHD ${svcLabel} tạo xong — số ${d.phoneNumber} · ${d.status}`;
-          UI.toast('success', `Tạo YCHD ${svcLabel} ✓ — ${d.phoneNumber}`);
+          };
+          for (const phoneRow of selected1800Phones) {
+            const insertLine = addLine1800();
+            insertLine.textContent = `⏳ Tạo YCHD ${svcLabel} — số ${phoneRow.phoneNumber}…`;
+            try {
+              const resp = await api.generate('voice1800.insert-registration', {
+                ...commonParams1800,
+                selectedPhoneNumber: phoneRow.phoneNumber,
+                selectedPhoneCharge: phoneRow.subcriberCharge,
+                bookingRequestId: phoneRow.bookingRequestId || lastBook1800RequestId || 0,
+              });
+              const d = resp.result.data;
+              insertLine.textContent = `✓ YCHD ${svcLabel} tạo xong — số ${d.phoneNumber} · ${d.status}`;
+              UI.toast('success', `Tạo YCHD ${svcLabel} ✓ — ${d.phoneNumber}`);
+            } catch (innerErr) {
+              insertLine.textContent = `✗ Lỗi số ${phoneRow.phoneNumber}: ` + (innerErr.message || innerErr);
+              insertLine.classList.add('is-error');
+            }
+          }
           if (autoApprove1800.checked) {
-            await run1800AutoApprove(opportunityId, registrationId);
+            // Truyền 0 để approve TẤT CẢ pending registrations trong opportunity (mỗi phone tạo 1 YCHD riêng)
+            await run1800AutoApprove(opportunityId, 0);
           }
         } catch (err) {
           const l = addLine1800();
@@ -6496,6 +6625,8 @@
           book1800BnPanel,
           bookBook1800Button,
           book1800Status), true),
+
+      book1800ApprovedBody,
 
       // ── Chọn đầu số ──────────────────────────────────────────────────────
       UI.h('label', { class: 'd-block' },

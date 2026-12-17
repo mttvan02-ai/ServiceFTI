@@ -169,9 +169,11 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
 
         for (int idx = 0; idx < itemsNode.size(); idx++) {
             JsonNode rawItem = itemsNode.get(idx);
-            // Sanitize: bỏ "price" với số thường; BrandName giữ nguyên price, brandNameId, callDirections
+            // Sanitize: BrandName giữ nguyên price (giá bán); số thường chỉ bỏ price khi = 0 (1800),
+            // giữ lại price khi > 0 (1900 typeNumber=99 có price thực như 20_000_000).
             com.fasterxml.jackson.databind.node.ObjectNode itemObj = rawItem.deepCopy();
-            if (!itemObj.path("isVoiceBrandName").asBoolean(false)) {
+            if (!itemObj.path("isVoiceBrandName").asBoolean(false)
+                    && itemObj.path("price").asLong(0) == 0) {
                 itemObj.remove("price");
             }
 
@@ -221,8 +223,18 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         String requestCode = firstRequestCode;
         trace(log, "✓ Tạo YCBS thành công: ids=" + allRequestIds + " phones=" + allPhoneNumbers);
 
-        if (allRequestIds.isEmpty()) {
-            trace(log, "⚠ Không có requestId nào — kiểm tra SM portal để xác nhận YCBS");
+        // Fallback: nếu không parse được requestId từ response, tìm YCBS mới nhất theo phone
+        if (allRequestIds.isEmpty() && !allPhoneNumbers.isEmpty()) {
+            trace(log, "⚠ requestId=0 cho tất cả items — thử tìm YCBS mới tạo theo phone…");
+            BookingLookup lookup = searchRecentBookingByPhone(client, smToken, allPhoneNumbers, log);
+            if (lookup.requestId > 0) {
+                requestId = lookup.requestId;
+                if (requestCode.isBlank()) requestCode = lookup.requestCode;
+                allRequestIds.add(requestId);
+                trace(log, "✓ Fallback tìm được requestId=" + requestId + " requestCode=" + requestCode);
+            } else {
+                trace(log, "⚠ Không tìm được YCBS — kiểm tra SM portal để xác nhận YCBS");
+            }
         }
 
         // ── Bước 4: submit TẤT CẢ requestIds cùng lúc ──────────────────────
@@ -290,7 +302,7 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         } catch (Exception e) {
             throw new GeneratorException("Không kết nối được SM API: " + e.getMessage(), HttpStatus.BAD_GATEWAY, e);
         }
-        trace(log, "-> HTTP " + response.statusCode());
+        trace(log, "-> HTTP " + response.statusCode() + " body: " + truncate(response.body(), 400));
         if (response.statusCode() / 100 != 2) {
             HttpStatus st = HttpStatus.resolve(response.statusCode());
             throw new GeneratorException("SM API HTTP " + response.statusCode() + " tại " + url + ": " + response.body(),
@@ -313,6 +325,59 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
         catch (Exception ignored) { return null; }
     }
 
+    private record BookingLookup(long requestId, String requestCode) {}
+
+    private BookingLookup searchRecentBookingByPhone(HttpClient client, String smToken,
+                                                      List<String> phones, List<String> log) {
+        String url = SM_BASE + "/ivoice/api/booking-requests?page=1&pageSize=20";
+        trace(log, "GET " + url + " (fallback search by phone=" + phones + ")");
+        try {
+            HttpRequest req = HttpRequest.newBuilder().uri(URI.create(url))
+                    .timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Authorization", "Bearer " + smToken)
+                    .header("Origin", "https://ftms-stag.fpt.net")
+                    .header("Referer", "https://ftms-stag.fpt.net/sm/v2/")
+                    .GET().build();
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            trace(log, "-> HTTP " + resp.statusCode());
+            if (resp.statusCode() / 100 != 2) return new BookingLookup(0, "");
+            JsonNode root = MAPPER.readTree(resp.body());
+            JsonNode data = root.path("data");
+            JsonNode rows = data.isArray() ? data : data.path("items");
+            if (!rows.isArray()) return new BookingLookup(0, "");
+            for (JsonNode row : rows) {
+                long rowId = row.path("id").asLong(0);
+                if (rowId == 0) continue;
+                if (phoneMatchesRow(row, phones)) {
+                    String code = row.path("requestCode").asText("");
+                    trace(log, "✓ Khớp phone → requestId=" + rowId + " code=" + code);
+                    return new BookingLookup(rowId, code);
+                }
+            }
+            trace(log, "⚠ Không tìm được YCBS khớp trong 20 record gần nhất");
+        } catch (Exception e) {
+            trace(log, "⚠ searchRecentBookingByPhone lỗi: " + e.getMessage());
+        }
+        return new BookingLookup(0, "");
+    }
+
+    private boolean phoneMatchesRow(JsonNode row, List<String> phones) {
+        JsonNode items = row.path("items");
+        if (items.isArray()) {
+            for (JsonNode item : items) {
+                JsonNode phonesNode = item.path("phoneNumbers");
+                if (phonesNode.isArray()) {
+                    for (JsonNode ph : phonesNode) {
+                        if (phones.contains(ph.asText())) return true;
+                    }
+                }
+                if (phones.contains(item.path("phoneNumber").asText(""))) return true;
+            }
+        }
+        return phones.contains(row.path("phoneNumber").asText(""));
+    }
+
     private long extractId(JsonNode data) {
         if (data.isArray() && data.size() > 0) data = data.get(0);
         return data.path("id").asLong(data.path("requestId").asLong(
@@ -322,6 +387,11 @@ public class SmIvoiceBookPhoneGenerator implements Generator {
     private String extractCode(JsonNode data, JsonNode root) {
         if (data.isArray() && data.size() > 0) data = data.get(0);
         return data.path("requestCode").asText(data.path("code").asText(root.path("message").asText("")));
+    }
+
+    private String truncate(String s, int max) {
+        if (s == null) return "null";
+        return s.length() > max ? s.substring(0, max) + "…" : s;
     }
 
     private void trace(List<String> log, String line) {
